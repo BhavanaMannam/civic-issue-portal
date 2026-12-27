@@ -1,0 +1,17 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+CivicPortal.Api/wwwroot/uploads/*
+!CivicPortal.Api/wwwroot/uploads/.gitkeep
+
+# Angular / Node
+node_modules/
+dist/
+.angular/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
