@@ -4,8 +4,10 @@ obj/
 *.user
 *.suo
 .vs/
-CivicPortal.Api/wwwroot/uploads/*
-!CivicPortal.Api/wwwroot/uploads/.gitkeep
+backend/CivicPortal.API/wwwroot/uploads/evidence/*
+backend/CivicPortal.API/wwwroot/uploads/resolution/*
+!backend/CivicPortal.API/wwwroot/uploads/evidence/.gitkeep
+!backend/CivicPortal.API/wwwroot/uploads/resolution/.gitkeep
 
 # Angular / Node
 node_modules/
