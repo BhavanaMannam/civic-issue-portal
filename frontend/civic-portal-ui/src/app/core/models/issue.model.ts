@@ -1,10 +1,12 @@
 export type IssueStatus =
   | 'Submitted'
+  | 'Triaged'
   | 'Assigned'
   | 'InProgress'
   | 'Resolved'
   | 'Closed'
   | 'Reopened'
+  | 'Duplicate'
   | 'Rejected';
 
 export type IssuePriority = 'Low' | 'Medium' | 'High' | 'Critical';
@@ -92,6 +94,22 @@ export interface LinkedDuplicate {
   title: string;
   status: string;
   createdAt: string;
+}
+
+export interface IssueMapMarker {
+  id: number;
+  ticketCode: string;
+  title: string;
+  status: string;
+  priority: string;
+  categoryName: string;
+  categoryColor: string;
+  wardNumber: string;
+  latitude: number;
+  longitude: number;
+  slaStatus: SlaStatus;
+  isOverdue: boolean;
+  upvoteCount: number;
 }
 
 export interface DuplicateCandidate {

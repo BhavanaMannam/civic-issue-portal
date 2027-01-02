@@ -56,6 +56,79 @@ public class IssuesController(
         return Ok(new PagedResult<IssueSummaryDto>(dtos, totalCount, page, pageSize, Math.Max(1, totalPages)));
     }
 
+    // FR-22: Lightweight marker endpoint for interactive Leaflet map view
+    [HttpGet("map")]
+    public async Task<ActionResult<IReadOnlyList<IssueMapMarkerDto>>> GetMapMarkers(
+        [FromQuery] int? wardId = null,
+        [FromQuery] int? categoryId = null,
+        [FromQuery] string? status = null,
+        [FromQuery] bool overdueOnly = false)
+    {
+        var query = db.CivicIssues
+            .AsNoTracking()
+            .Include(i => i.Ward)
+            .Include(i => i.Category)
+            .Where(i => i.ParentIssueId == null && i.Latitude != null && i.Longitude != null);
+
+        if (wardId.HasValue) query = query.Where(i => i.WardId == wardId.Value);
+        if (categoryId.HasValue) query = query.Where(i => i.CategoryId == categoryId.Value);
+        if (!string.IsNullOrWhiteSpace(status)) query = query.Where(i => i.Status == status);
+        if (overdueOnly)
+        {
+            var now = DateTime.UtcNow;
+            query = query.Where(i =>
+                i.SlaDueAt < now &&
+                i.Status != "Resolved" && i.Status != "Closed" && i.Status != "Rejected" && i.Status != "Duplicate");
+        }
+
+        var items = await query
+            .OrderByDescending(i => i.CreatedAt)
+            .Take(500)
+            .ToListAsync();
+
+        var markers = items.Select(i =>
+        {
+            var sla = slaService.Evaluate(i);
+            return new IssueMapMarkerDto(
+                i.Id,
+                i.TicketCode,
+                i.Title,
+                i.Status,
+                i.Priority,
+                i.Category.Name,
+                i.Category.ColorHex,
+                i.Ward.WardNumber,
+                i.Latitude!.Value,
+                i.Longitude!.Value,
+                sla.Status,
+                sla.IsOverdue,
+                i.UpvoteCount
+            );
+        }).ToList();
+
+        return Ok(markers);
+    }
+
+    [Authorize]
+    [HttpGet("duplicates")]
+    public async Task<ActionResult<IReadOnlyList<DuplicateCandidateDto>>> GetDuplicates(
+        [FromQuery] int wardId,
+        [FromQuery] int categoryId,
+        [FromQuery] string? title = null,
+        [FromQuery] decimal? latitude = null,
+        [FromQuery] decimal? longitude = null)
+    {
+        return Ok(await duplicateFinder.FindPotentialDuplicatesAsync(
+            new DuplicateCheckRequest(wardId, categoryId, title ?? "", latitude, longitude)));
+    }
+
+    [Authorize]
+    [HttpPost("check-duplicates")]
+    public async Task<ActionResult<IReadOnlyList<DuplicateCandidateDto>>> CheckDuplicates([FromBody] DuplicateCheckRequest request)
+    {
+        return Ok(await duplicateFinder.FindPotentialDuplicatesAsync(request));
+    }
+
     [Authorize]
     [HttpGet("mine")]
     public async Task<ActionResult<IReadOnlyList<IssueSummaryDto>>> GetMyIssues([FromQuery] string? status = null)
@@ -169,13 +242,6 @@ public class IssuesController(
     }
 
     [Authorize]
-    [HttpPost("check-duplicates")]
-    public async Task<ActionResult<IReadOnlyList<DuplicateCandidateDto>>> CheckDuplicates([FromBody] DuplicateCheckRequest request)
-    {
-        return Ok(await duplicateFinder.FindPotentialDuplicatesAsync(request));
-    }
-
-    [Authorize]
     [HttpPost]
     [RequestSizeLimit(10 * 1024 * 1024)]
     public async Task<ActionResult<IssueSummaryDto>> Create([FromForm] CreateIssueRequest request, IFormFile? evidencePhoto)
@@ -201,56 +267,65 @@ public class IssuesController(
 
         var now = DateTime.UtcNow;
         var priority = slaService.NormalizePriority(request.Priority);
-        var ticketCode = await workflowService.GenerateTicketCodeAsync();
+        CivicIssue? createdIssue = null;
 
-        var issue = new CivicIssue
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
         {
-            TicketCode = ticketCode,
-            ReporterId = userId,
-            WardId = ward.Id,
-            CategoryId = category.Id,
-            ParentIssueId = request.ParentIssueId,
-            Title = request.Title.Trim(),
-            Description = request.Description.Trim(),
-            AddressLandmark = request.AddressLandmark.Trim(),
-            Latitude = request.Latitude,
-            Longitude = request.Longitude,
-            Priority = priority,
-            Status = "Submitted",
-            EvidencePhotoUrl = photoUrl,
-            UpvoteCount = 1,
-            CreatedAt = now,
-            UpdatedAt = now,
-            SlaDueAt = slaService.CalculateDueDate(category.SlaHours, priority, now)
-        };
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var ticketCode = await workflowService.GenerateTicketCodeAsync();
 
-        db.CivicIssues.Add(issue);
-        await db.SaveChangesAsync();
+            var issue = new CivicIssue
+            {
+                TicketCode = ticketCode,
+                ReporterId = userId,
+                WardId = ward.Id,
+                CategoryId = category.Id,
+                ParentIssueId = request.ParentIssueId,
+                Title = request.Title.Trim(),
+                Description = request.Description.Trim(),
+                AddressLandmark = request.AddressLandmark.Trim(),
+                Latitude = request.Latitude,
+                Longitude = request.Longitude,
+                Priority = priority,
+                Status = "Submitted",
+                EvidencePhotoUrl = photoUrl,
+                UpvoteCount = 1,
+                CreatedAt = now,
+                UpdatedAt = now,
+                SlaDueAt = slaService.CalculateDueDate(category.SlaHours, priority, now)
+            };
 
-        db.IssueStatusHistory.Add(new IssueStatusHistory
-        {
-            IssueId = issue.Id,
-            OldStatus = null,
-            NewStatus = "Submitted",
-            ChangedByUserId = userId,
-            Notes = "Issue submitted by citizen.",
-            ChangedAt = now
+            db.CivicIssues.Add(issue);
+            await db.SaveChangesAsync();
+
+            db.IssueStatusHistory.Add(new IssueStatusHistory
+            {
+                IssueId = issue.Id,
+                OldStatus = null,
+                NewStatus = "Submitted",
+                ChangedByUserId = userId,
+                Notes = "Issue submitted by citizen.",
+                ChangedAt = now
+            });
+
+            db.IssueVotes.Add(new IssueVote
+            {
+                IssueId = issue.Id,
+                UserId = userId,
+                CreatedAt = now
+            });
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            createdIssue = issue;
         });
-
-        db.IssueVotes.Add(new IssueVote
-        {
-            IssueId = issue.Id,
-            UserId = userId,
-            CreatedAt = now
-        });
-
-        await db.SaveChangesAsync();
 
         await notificationService.NotifyAdminsAsync(
-            $"New Issue: {issue.TicketCode}",
-            $"[{priority}] {issue.Title} reported in {ward.WardNumber} ({category.Name}).",
+            $"New Issue: {createdIssue!.TicketCode}",
+            $"[{priority}] {createdIssue.Title} reported in {ward.WardNumber} ({category.Name}).",
             priority == "Critical" ? "SlaAlert" : "Info",
-            issue.Id
+            createdIssue.Id
         );
 
         var created = await db.CivicIssues
@@ -260,9 +335,59 @@ public class IssuesController(
             .Include(i => i.Reporter)
             .Include(i => i.AssignedOfficer)
             .Include(i => i.Comments)
-            .FirstAsync(i => i.Id == issue.Id);
+            .FirstAsync(i => i.Id == createdIssue.Id);
 
         return CreatedAtAction(nameof(GetById), new { id = created.Id }, MapSummary(created, true));
+    }
+
+    // Spec Section 14 route: PATCH /api/issues/{id}/assign
+    [Authorize(Roles = "Admin")]
+    [HttpPatch("{id:int}/assign")]
+    public async Task<ActionResult<IssueSummaryDto>> Assign(int id, [FromBody] AssignOfficerRequest request)
+    {
+        var userId = GetUserId();
+        await workflowService.AssignOfficerAsync(id, request, userId);
+        return Ok(await LoadSummaryAsync(id, userId));
+    }
+
+    // Spec Section 14 route: PATCH /api/issues/{id}/duplicate
+    [Authorize(Roles = "Admin")]
+    [HttpPatch("{id:int}/duplicate")]
+    public async Task<ActionResult<IssueSummaryDto>> MarkDuplicate(int id, [FromBody] LinkDuplicateRequest request)
+    {
+        var userId = GetUserId();
+        await workflowService.LinkDuplicateAsync(id, request, userId);
+        return Ok(await LoadSummaryAsync(id, userId));
+    }
+
+    // Spec Section 14 route: PATCH /api/issues/{id}/status
+    [Authorize(Roles = "FieldOfficer,Admin")]
+    [HttpPatch("{id:int}/status")]
+    [RequestSizeLimit(10 * 1024 * 1024)]
+    public async Task<ActionResult<IssueSummaryDto>> UpdateStatus(
+        int id,
+        [FromForm] string newStatus,
+        [FromForm] string? notes,
+        IFormFile? resolutionPhoto)
+    {
+        var userId = GetUserId();
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? "FieldOfficer";
+
+        string? resolutionPhotoUrl = null;
+        if (resolutionPhoto is not null && resolutionPhoto.Length > 0)
+        {
+            resolutionPhotoUrl = await fileStorage.SaveImageAsync(resolutionPhoto, "resolution");
+        }
+
+        await workflowService.TransitionStatusAsync(
+            id,
+            new UpdateStatusRequest(newStatus, notes),
+            userId,
+            role,
+            resolutionPhotoUrl
+        );
+
+        return Ok(await LoadSummaryAsync(id, userId));
     }
 
     [Authorize(Roles = "Citizen,Admin")]
@@ -272,60 +397,104 @@ public class IssuesController(
         var userId = GetUserId();
         var role = User.FindFirstValue(ClaimTypes.Role) ?? "Citizen";
         await workflowService.TransitionStatusAsync(id, request, userId, role);
-
-        var updated = await db.CivicIssues
-            .AsNoTracking()
-            .Include(i => i.Ward)
-            .Include(i => i.Category)
-            .Include(i => i.Reporter)
-            .Include(i => i.AssignedOfficer)
-            .Include(i => i.Comments)
-            .FirstAsync(i => i.Id == id);
-
-        var hasUpvoted = await db.IssueVotes.AnyAsync(v => v.IssueId == id && v.UserId == userId);
-        return Ok(MapSummary(updated, hasUpvoted));
+        return Ok(await LoadSummaryAsync(id, userId));
     }
 
+    // FR-17: Citizen reopens a Resolved issue within 7 days with mandatory reason
+    [Authorize(Roles = "Citizen,Admin")]
+    [HttpPost("{id:int}/reopen")]
+    public async Task<ActionResult<IssueSummaryDto>> Reopen(int id, [FromBody] ReopenIssueRequest request)
+    {
+        var userId = GetUserId();
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? "Citizen";
+        await workflowService.TransitionStatusAsync(id, new UpdateStatusRequest("Reopened", request.Reason), userId, role);
+        return Ok(await LoadSummaryAsync(id, userId));
+    }
+
+    // FR-16: Submit 1-5 star rating and atomically close the resolved issue
     [Authorize]
     [HttpPost("{id:int}/feedback")]
     public async Task<ActionResult<FeedbackDto>> SubmitFeedback(int id, [FromBody] SubmitFeedbackRequest request)
     {
         var userId = GetUserId();
-        var issue = await db.CivicIssues
-            .Include(i => i.FeedbackRating)
-            .FirstOrDefaultAsync(i => i.Id == id)
-            ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
+        FeedbackRating? savedRating = null;
 
-        if (issue.ReporterId != userId)
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
         {
-            throw new AppException("Only the citizen who reported this issue can submit feedback.", (int)HttpStatusCode.Forbidden);
-        }
+            await using var tx = await db.Database.BeginTransactionAsync();
 
-        if (issue.Status is not ("Resolved" or "Closed"))
-        {
-            throw new AppException("Feedback can only be submitted once an issue is Resolved or Closed.");
-        }
+            var issue = await db.CivicIssues
+                .Include(i => i.FeedbackRating)
+                .FirstOrDefaultAsync(i => i.Id == id)
+                ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
 
-        if (issue.FeedbackRating is not null)
-        {
-            throw new AppException("Feedback has already been submitted for this issue.", (int)HttpStatusCode.Conflict);
-        }
+            if (issue.ReporterId != userId)
+            {
+                throw new AppException("Only the citizen who reported this issue can submit feedback.", (int)HttpStatusCode.Forbidden);
+            }
 
-        var rating = new FeedbackRating
-        {
-            IssueId = issue.Id,
-            CitizenId = userId,
-            Stars = request.Stars,
-            FeedbackText = request.FeedbackText?.Trim(),
-            SubmittedAt = DateTime.UtcNow
-        };
+            if (issue.Status is not ("Resolved" or "Closed"))
+            {
+                throw new AppException("Feedback can only be submitted once an issue is Resolved or Closed.");
+            }
 
-        db.FeedbackRatings.Add(rating);
-        await db.SaveChangesAsync();
+            if (issue.FeedbackRating is not null)
+            {
+                throw new AppException("Feedback has already been submitted for this issue.", (int)HttpStatusCode.Conflict);
+            }
+
+            var now = DateTime.UtcNow;
+            var rating = new FeedbackRating
+            {
+                IssueId = issue.Id,
+                CitizenId = userId,
+                Stars = request.Stars,
+                FeedbackText = request.FeedbackText?.Trim(),
+                SubmittedAt = now
+            };
+            db.FeedbackRatings.Add(rating);
+
+            if (issue.Status == "Resolved")
+            {
+                issue.Status = "Closed";
+                issue.UpdatedAt = now;
+                db.IssueStatusHistory.Add(new IssueStatusHistory
+                {
+                    IssueId = issue.Id,
+                    OldStatus = "Resolved",
+                    NewStatus = "Closed",
+                    ChangedByUserId = userId,
+                    Notes = string.IsNullOrWhiteSpace(request.FeedbackText)
+                        ? $"Confirmed and closed by citizen with {request.Stars}/5 star rating."
+                        : $"Confirmed and closed ({request.Stars}/5 stars): {request.FeedbackText.Trim()}",
+                    ChangedAt = now
+                });
+            }
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            savedRating = rating;
+        });
 
         var citizen = await db.Users.AsNoTracking().FirstAsync(u => u.Id == userId);
         return StatusCode(StatusCodes.Status201Created,
-            new FeedbackDto(rating.Id, rating.Stars, rating.FeedbackText, citizen.FullName, rating.SubmittedAt));
+            new FeedbackDto(savedRating!.Id, savedRating.Stars, savedRating.FeedbackText, citizen.FullName, savedRating.SubmittedAt));
+    }
+
+    private async Task<IssueSummaryDto> LoadSummaryAsync(int issueId, int userId)
+    {
+        var i = await db.CivicIssues
+            .AsNoTracking()
+            .Include(x => x.Ward)
+            .Include(x => x.Category)
+            .Include(x => x.Reporter)
+            .Include(x => x.AssignedOfficer)
+            .Include(x => x.Comments)
+            .FirstAsync(x => x.Id == issueId);
+
+        var hasUpvoted = await db.IssueVotes.AnyAsync(v => v.IssueId == issueId && v.UserId == userId);
+        return MapSummary(i, hasUpvoted);
     }
 
     private IQueryable<CivicIssue> BuildBaseQuery(IssueFilterQuery filter)
@@ -339,7 +508,7 @@ public class IssuesController(
             .Include(i => i.Comments)
             .AsQueryable();
 
-        if (filter.ExcludeDuplicates)
+        if (filter.ExcludeDuplicates && !string.Equals(filter.Status, "Duplicate", StringComparison.OrdinalIgnoreCase))
         {
             query = query.Where(i => i.ParentIssueId == null);
         }
@@ -369,7 +538,7 @@ public class IssuesController(
             var now = DateTime.UtcNow;
             query = query.Where(i =>
                 i.SlaDueAt < now &&
-                i.Status != "Resolved" && i.Status != "Closed" && i.Status != "Rejected");
+                i.Status != "Resolved" && i.Status != "Closed" && i.Status != "Rejected" && i.Status != "Duplicate");
         }
 
         if (!string.IsNullOrWhiteSpace(filter.Search))

@@ -17,25 +17,18 @@ public class SlaService : ISlaService
         return match ?? "Medium";
     }
 
+    // FR-09: SlaDueAt = CreatedAt + Category.SlaHours
     public DateTime CalculateDueDate(int categorySlaHours, string priority, DateTime createdAtUtc)
     {
-        var baseHours = Math.Max(4, categorySlaHours);
-        var adjustedHours = NormalizePriority(priority) switch
-        {
-            "Critical" => Math.Max(6, (int)Math.Round(baseHours * 0.5)),
-            "High" => Math.Max(8, (int)Math.Round(baseHours * 0.75)),
-            "Low" => (int)Math.Round(baseHours * 1.25),
-            _ => baseHours
-        };
-
-        return createdAtUtc.AddHours(adjustedHours);
+        var baseHours = Math.Max(1, categorySlaHours);
+        return createdAtUtc.AddHours(baseHours);
     }
 
     public SlaEvaluation Evaluate(CivicIssue issue, DateTime? nowUtc = null)
     {
         var now = nowUtc ?? DateTime.UtcNow;
 
-        if (issue.Status == "Rejected")
+        if (issue.Status is "Rejected" or "Duplicate")
         {
             return new SlaEvaluation("Cancelled", 0, false);
         }
@@ -56,9 +49,9 @@ public class SlaService : ISlaService
         }
 
         var totalWindow = Math.Max(1, (issue.SlaDueAt - issue.CreatedAt).TotalHours);
-        var atRiskThreshold = Math.Min(4.0, totalWindow * 0.25);
+        var dueSoonThreshold = Math.Min(6.0, totalWindow * 0.25);
 
-        return remaining <= atRiskThreshold
+        return remaining <= dueSoonThreshold
             ? new SlaEvaluation("AtRisk", remaining, false)
             : new SlaEvaluation("OnTrack", remaining, false);
     }

@@ -104,6 +104,11 @@ import { MapPickerComponent } from '../../../shared/components/map-picker/map-pi
                       <div class="d-flex align-items-center gap-2">
                         <span class="fw-semibold small text-dark">{{ c.authorName }}</span>
                         <span class="badge bg-white text-secondary border" style="font-size:0.68rem;">{{ c.authorRole }}</span>
+                        @if (c.authorRole === 'Admin' || c.authorRole === 'FieldOfficer') {
+                          <span class="badge bg-primary-subtle text-primary" style="font-size:0.68rem;">
+                            <i class="bi bi-patch-check-fill me-1"></i>Official
+                          </span>
+                        }
                         @if (c.isInternalNote) {
                           <span class="badge bg-warning text-dark" style="font-size:0.68rem;">
                             <i class="bi bi-lock-fill me-1"></i>Internal Staff Note
@@ -204,8 +209,8 @@ import { MapPickerComponent } from '../../../shared/components/map-picker/map-pi
               </div>
             }
 
-            <!-- Workflow Status Update (Staff / Owner) -->
-            @if (detail.allowedNextStatuses.length > 0) {
+            <!-- Workflow Status Update (Staff) -->
+            @if (auth.isStaff() && detail.allowedNextStatuses.length > 0) {
               <div class="civic-card p-3 mb-4">
                 <h6 class="fw-bold mb-3"><i class="bi bi-arrow-repeat me-1 text-primary"></i>Update Status</h6>
                 <select class="form-select form-select-sm mb-2" [(ngModel)]="selectedNextStatus">
@@ -213,18 +218,30 @@ import { MapPickerComponent } from '../../../shared/components/map-picker/map-pi
                     <option [value]="st">{{ st }}</option>
                   }
                 </select>
-                <textarea class="form-control form-control-sm mb-2" rows="2" [(ngModel)]="statusNotes" placeholder="Add status update or resolution notes..."></textarea>
-                @if (auth.isStaff() && selectedNextStatus === 'Resolved') {
-                  <label class="form-label small text-muted mb-1">Resolution Proof Photo</label>
+                <textarea class="form-control form-control-sm mb-2" rows="2" [(ngModel)]="statusNotes" [placeholder]="selectedNextStatus === 'Resolved' ? 'Required closing note describing the fix...' : 'Add status update note...'"></textarea>
+                @if (selectedNextStatus === 'Resolved') {
+                  <label class="form-label small text-muted mb-1">After-Fix Proof Photo (Recommended)</label>
                   <input type="file" class="form-control form-control-sm mb-2" accept=".jpg,.jpeg,.png,.webp" (change)="onResolutionFile($event)" />
                 }
-                <button type="button" class="btn btn-sm btn-success w-100" [disabled]="actionLoading" (click)="updateStatus()">
+                <button type="button" class="btn btn-sm btn-success w-100" [disabled]="actionLoading || (selectedNextStatus === 'Resolved' && !statusNotes.trim())" (click)="updateStatus()">
                   Apply Status: {{ selectedNextStatus }}
                 </button>
               </div>
             }
 
-            <!-- Citizen Feedback Rating -->
+            <!-- Admin Mark as Duplicate -->
+            @if (auth.isAdmin() && issue.parentIssueId === null && issue.status !== 'Closed' && issue.status !== 'Duplicate') {
+              <div class="civic-card p-3 mb-4">
+                <h6 class="fw-bold mb-2"><i class="bi bi-layers me-1 text-secondary"></i>Mark as Duplicate</h6>
+                <input type="number" class="form-control form-control-sm mb-2" [(ngModel)]="duplicateParentId" placeholder="Master issue ID (e.g. 1)" />
+                <input type="text" class="form-control form-control-sm mb-2" [(ngModel)]="duplicateNotes" placeholder="Reason (optional)" />
+                <button type="button" class="btn btn-sm btn-outline-secondary w-100" [disabled]="!duplicateParentId || actionLoading" (click)="markAsDuplicate()">
+                  Link to Master Issue
+                </button>
+              </div>
+            }
+
+            <!-- Citizen Feedback Rating (Auto-closes Resolved issue) -->
             @if (detail.feedback) {
               <div class="civic-card p-3 mb-4">
                 <h6 class="fw-bold mb-2"><i class="bi bi-star-fill text-warning me-1"></i>Citizen Resolution Rating</h6>
@@ -241,8 +258,8 @@ import { MapPickerComponent } from '../../../shared/components/map-picker/map-pi
               </div>
             } @else if (canSubmitFeedback) {
               <div class="civic-card p-3 mb-4 border-success">
-                <h6 class="fw-bold mb-2"><i class="bi bi-star me-1 text-warning"></i>Rate This Resolution</h6>
-                <p class="small text-muted mb-2">How satisfied are you with how this issue was handled?</p>
+                <h6 class="fw-bold mb-2"><i class="bi bi-star me-1 text-warning"></i>Confirm &amp; Rate Resolution</h6>
+                <p class="small text-muted mb-2">Submit a 1–5 star rating to confirm this fix and close the ticket.</p>
                 <div class="d-flex gap-1 mb-2">
                   @for (s of [1,2,3,4,5]; track s) {
                     <button type="button" class="btn btn-sm" [ngClass]="s <= ratingStars ? 'btn-warning' : 'btn-outline-secondary'" (click)="ratingStars = s">
@@ -252,8 +269,28 @@ import { MapPickerComponent } from '../../../shared/components/map-picker/map-pi
                 </div>
                 <textarea class="form-control form-control-sm mb-2" rows="2" [(ngModel)]="feedbackText" placeholder="Optional feedback comment..."></textarea>
                 <button type="button" class="btn btn-sm btn-success w-100" [disabled]="actionLoading" (click)="submitFeedback()">
-                  Submit Feedback
+                  Submit Rating &amp; Close Issue
                 </button>
+              </div>
+            }
+
+            <!-- Citizen 7-Day Reopen Option -->
+            @if (canReopenAsCitizen) {
+              <div class="civic-card p-3 mb-4 border-danger">
+                <h6 class="fw-bold mb-1 text-danger"><i class="bi bi-arrow-counterclockwise me-1"></i>Still Unresolved?</h6>
+                <p class="small text-muted mb-2">
+                  @if (reopenDaysRemaining > 0) {
+                    You can reopen this resolved issue within <strong>{{ reopenDaysRemaining }} day(s)</strong>.
+                  } @else {
+                    The 7-day reopen window has expired.
+                  }
+                </p>
+                @if (reopenDaysRemaining > 0) {
+                  <textarea class="form-control form-control-sm mb-2" rows="2" [(ngModel)]="reopenReason" placeholder="Explain why this issue needs to be reopened (min 5 chars)..."></textarea>
+                  <button type="button" class="btn btn-sm btn-outline-danger w-100" [disabled]="actionLoading || reopenReason.trim().length < 5" (click)="reopenIssue()">
+                    Reopen Issue
+                  </button>
+                }
               </div>
             }
 
@@ -318,6 +355,10 @@ export class IssueDetailComponent implements OnInit {
   ratingStars = 5;
   feedbackText = '';
 
+  reopenReason = '';
+  duplicateParentId: number | null = null;
+  duplicateNotes = '';
+
   actionLoading = false;
   actionMessage = '';
   actionError = '';
@@ -343,6 +384,19 @@ export class IssueDetailComponent implements OnInit {
       (i.status === 'Resolved' || i.status === 'Closed') &&
       !this.detail.feedback
     );
+  }
+
+  get canReopenAsCitizen(): boolean {
+    if (!this.detail || !this.auth.currentUser()) return false;
+    const i = this.detail.issue;
+    return i.reporterId === this.auth.currentUser()!.id && i.status === 'Resolved';
+  }
+
+  get reopenDaysRemaining(): number {
+    const resolvedAt = this.detail?.issue.resolvedAt;
+    if (!resolvedAt) return 7;
+    const elapsedDays = (Date.now() - new Date(resolvedAt).getTime()) / (1000 * 60 * 60 * 24);
+    return Math.max(0, Math.ceil(7 - elapsedDays));
   }
 
   loadDetail(id: number): void {
@@ -456,14 +510,55 @@ export class IssueDetailComponent implements OnInit {
     if (!this.detail) return;
     this.clearAlerts();
     this.actionLoading = true;
-    this.issueService.submitFeedback(this.detail.issue.id, this.ratingStars, this.feedbackText.trim()).subscribe({
-      next: (fb) => {
-        this.detail = { ...this.detail!, feedback: fb };
-        this.actionMessage = 'Thank you for rating this resolution!';
+    const id = this.detail.issue.id;
+    this.issueService.submitFeedback(id, this.ratingStars, this.feedbackText.trim()).subscribe({
+      next: () => {
+        this.actionMessage = 'Thank you! Your rating was recorded and the issue is now Closed.';
+        this.feedbackText = '';
         this.actionLoading = false;
+        this.loadDetail(id);
       },
       error: (err) => {
         this.actionError = err.error?.error ?? 'Failed to submit rating.';
+        this.actionLoading = false;
+      }
+    });
+  }
+
+  reopenIssue(): void {
+    if (!this.detail || this.reopenReason.trim().length < 5) return;
+    this.clearAlerts();
+    this.actionLoading = true;
+    const id = this.detail.issue.id;
+    this.issueService.reopenIssue(id, this.reopenReason.trim()).subscribe({
+      next: () => {
+        this.actionMessage = 'Issue has been reopened and officers have been notified.';
+        this.reopenReason = '';
+        this.actionLoading = false;
+        this.loadDetail(id);
+      },
+      error: (err) => {
+        this.actionError = err.error?.error ?? 'Unable to reopen issue.';
+        this.actionLoading = false;
+      }
+    });
+  }
+
+  markAsDuplicate(): void {
+    if (!this.detail || !this.duplicateParentId) return;
+    this.clearAlerts();
+    this.actionLoading = true;
+    const id = this.detail.issue.id;
+    this.issueService.linkDuplicate(id, this.duplicateParentId, this.duplicateNotes.trim() || undefined).subscribe({
+      next: () => {
+        this.actionMessage = `Issue linked as duplicate of #${this.duplicateParentId}.`;
+        this.duplicateParentId = null;
+        this.duplicateNotes = '';
+        this.actionLoading = false;
+        this.loadDetail(id);
+      },
+      error: (err) => {
+        this.actionError = err.error?.error ?? 'Failed to mark duplicate.';
         this.actionLoading = false;
       }
     });

@@ -86,11 +86,13 @@ body {
 }
 
 .status-submitted { background: #f1f5f9; color: #334155; }
+.status-triaged { background: #ede9fe; color: #6d28d9; }
 .status-assigned { background: #e0f2fe; color: #0369a1; }
 .status-inprogress { background: #fef3c7; color: #b45309; }
 .status-resolved { background: #dcfce7; color: #15803d; }
 .status-closed { background: #ccfbf1; color: #0f766e; }
 .status-reopened { background: #ffe4e6; color: #be123c; }
+.status-duplicate { background: #e2e8f0; color: #475569; }
 .status-rejected { background: #e2e8f0; color: #475569; }
 
 .priority-pill {

@@ -252,13 +252,7 @@ export class ReportIssueComponent implements OnInit {
   }
 
   get estimatedSlaHours(): number {
-    const base = this.selectedCategory?.slaHours ?? 48;
-    switch (this.priority) {
-      case 'Critical': return Math.max(6, Math.round(base * 0.5));
-      case 'High': return Math.max(8, Math.round(base * 0.75));
-      case 'Low': return Math.round(base * 1.25);
-      default: return base;
-    }
+    return this.selectedCategory?.slaHours ?? 48;
   }
 
   onWardChange(): void {

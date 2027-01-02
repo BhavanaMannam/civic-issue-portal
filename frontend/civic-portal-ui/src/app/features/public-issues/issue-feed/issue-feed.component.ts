@@ -5,7 +5,7 @@ import { Router, RouterLink } from '@angular/router';
 import { IssueService } from '../../../core/services/issue.service';
 import { MasterDataService } from '../../../core/services/master-data.service';
 import { AuthService } from '../../../core/services/auth.service';
-import { IssueSummary, VoteToggleResponse } from '../../../core/models/issue.model';
+import { IssueMapMarker, IssueSummary, VoteToggleResponse } from '../../../core/models/issue.model';
 import { IssueCategory, Ward } from '../../../core/models/master-data.model';
 import { IssueCardComponent } from '../../../shared/components/issue-card/issue-card.component';
 import { MapPickerComponent } from '../../../shared/components/map-picker/map-picker.component';
@@ -78,11 +78,13 @@ import { MapPickerComponent } from '../../../shared/components/map-picker/map-pi
             <select class="form-select form-select-sm" [(ngModel)]="status" (change)="applyFilters()">
               <option value="">All Statuses</option>
               <option value="Submitted">Submitted</option>
+              <option value="Triaged">Triaged</option>
               <option value="Assigned">Assigned</option>
               <option value="InProgress">In Progress</option>
               <option value="Resolved">Resolved</option>
               <option value="Closed">Closed</option>
               <option value="Reopened">Reopened</option>
+              <option value="Duplicate">Duplicate</option>
             </select>
           </div>
 
@@ -119,16 +121,23 @@ import { MapPickerComponent } from '../../../shared/components/map-picker/map-pi
                 <i class="bi bi-alarm-fill me-1"></i>Overdue SLA Only
               </label>
             </div>
+            <select class="form-select form-select-sm" style="width:auto;" [(ngModel)]="priority" (change)="applyFilters()" aria-label="Priority filter">
+              <option value="">All Priorities</option>
+              <option value="Critical">Critical</option>
+              <option value="High">High</option>
+              <option value="Medium">Medium</option>
+              <option value="Low">Low</option>
+            </select>
             <span class="small text-muted tabular-nums">
               Showing <strong>{{ issues.length }}</strong> of <strong>{{ totalCount }}</strong> issues
             </span>
           </div>
 
           <div class="btn-group btn-group-sm" role="group" aria-label="View mode">
-            <button type="button" class="btn" [ngClass]="viewMode === 'grid' ? 'btn-dark' : 'btn-outline-secondary'" (click)="viewMode = 'grid'">
+            <button type="button" class="btn" [ngClass]="viewMode === 'grid' ? 'btn-dark' : 'btn-outline-secondary'" (click)="switchView('grid')">
               <i class="bi bi-grid-3x3-gap me-1"></i>Cards
             </button>
-            <button type="button" class="btn" [ngClass]="viewMode === 'map' ? 'btn-dark' : 'btn-outline-secondary'" (click)="viewMode = 'map'">
+            <button type="button" class="btn" [ngClass]="viewMode === 'map' ? 'btn-dark' : 'btn-outline-secondary'" (click)="switchView('map')">
               <i class="bi bi-map me-1"></i>Map
             </button>
           </div>
@@ -204,11 +213,13 @@ export class IssueFeedComponent implements OnInit {
   wards: Ward[] = [];
   categories: IssueCategory[] = [];
   issues: IssueSummary[] = [];
+  apiMapMarkers: IssueMapMarker[] = [];
 
   search = '';
   wardId: number | null = null;
   categoryId: number | null = null;
   status = '';
+  priority = '';
   sortBy = 'newest';
   overdueOnly = false;
   viewMode: 'grid' | 'map' = 'grid';
@@ -227,6 +238,16 @@ export class IssueFeedComponent implements OnInit {
   }
 
   get mapMarkers() {
+    if (this.apiMapMarkers.length > 0) {
+      return this.apiMapMarkers.map((m) => ({
+        id: m.id,
+        title: m.title,
+        ticketCode: m.ticketCode,
+        lat: m.latitude,
+        lng: m.longitude,
+        color: m.isOverdue ? '#dc2626' : m.categoryColor
+      }));
+    }
     return this.issues
       .filter((i) => i.latitude != null && i.longitude != null)
       .map((i) => ({
@@ -243,9 +264,19 @@ export class IssueFeedComponent implements OnInit {
     return Array.from({ length: this.totalPages }, (_, idx) => idx + 1);
   }
 
+  switchView(mode: 'grid' | 'map'): void {
+    this.viewMode = mode;
+    if (mode === 'map') {
+      this.loadMapMarkers();
+    }
+  }
+
   applyFilters(): void {
     this.page = 1;
     this.loadIssues();
+    if (this.viewMode === 'map') {
+      this.loadMapMarkers();
+    }
   }
 
   resetFilters(): void {
@@ -253,10 +284,14 @@ export class IssueFeedComponent implements OnInit {
     this.wardId = null;
     this.categoryId = null;
     this.status = '';
+    this.priority = '';
     this.sortBy = 'newest';
     this.overdueOnly = false;
     this.page = 1;
     this.loadIssues();
+    if (this.viewMode === 'map') {
+      this.loadMapMarkers();
+    }
   }
 
   goToPage(p: number): void {
@@ -273,6 +308,7 @@ export class IssueFeedComponent implements OnInit {
       wardId: this.wardId,
       categoryId: this.categoryId,
       status: this.status || undefined,
+      priority: this.priority || undefined,
       overdueOnly: this.overdueOnly,
       sortBy: this.sortBy,
       page: this.page,
@@ -288,6 +324,18 @@ export class IssueFeedComponent implements OnInit {
         this.error = err.error?.error ?? 'Could not reach the backend API. Ensure CivicPortal.API is running on http://localhost:5000.';
         this.loading = false;
       }
+    });
+  }
+
+  loadMapMarkers(): void {
+    this.issueService.getMapMarkers({
+      wardId: this.wardId,
+      categoryId: this.categoryId,
+      status: this.status || undefined,
+      overdueOnly: this.overdueOnly
+    }).subscribe({
+      next: (list) => (this.apiMapMarkers = list),
+      error: () => {}
     });
   }
 

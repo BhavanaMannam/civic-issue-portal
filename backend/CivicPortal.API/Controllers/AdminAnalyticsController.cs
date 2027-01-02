@@ -42,11 +42,11 @@ public class AdminAnalyticsController(
         var inProgress = issues.Count(i => i.Status == "InProgress");
         var resolved = issues.Count(i => i.Status == "Resolved");
         var closed = issues.Count(i => i.Status == "Closed");
-        var unassigned = issues.Count(i => i.AssignedOfficerId == null && i.Status is "Submitted" or "Reopened");
+        var unassigned = issues.Count(i => i.AssignedOfficerId == null && i.Status is "Submitted" or "Triaged" or "Reopened");
         var overdue = issues.Count(i => evals[i.Id].Status == "Overdue");
         var atRisk = issues.Count(i => evals[i.Id].Status == "AtRisk");
 
-        var evaluatedForCompliance = issues.Where(i => i.Status != "Rejected").ToList();
+        var evaluatedForCompliance = issues.Where(i => i.Status is not ("Rejected" or "Duplicate")).ToList();
         var compliant = evaluatedForCompliance.Count(i => evals[i.Id].Status is "Met" or "OnTrack" or "AtRisk");
         var compliancePct = evaluatedForCompliance.Count == 0
             ? 100.0
@@ -60,7 +60,7 @@ public class AdminAnalyticsController(
         var ratings = issues.Where(i => i.FeedbackRating is not null).Select(i => i.FeedbackRating!.Stars).ToList();
         var avgRating = ratings.Count == 0 ? 0.0 : Math.Round(ratings.Average(), 2);
 
-        var statusOrder = new[] { "Submitted", "Assigned", "InProgress", "Resolved", "Closed", "Reopened", "Rejected" };
+        var statusOrder = new[] { "Submitted", "Triaged", "Assigned", "InProgress", "Resolved", "Closed", "Reopened", "Duplicate", "Rejected" };
         var byStatus = statusOrder
             .Select(s => new BreakdownItemDto(
                 s,
@@ -139,6 +139,7 @@ public class AdminAnalyticsController(
     }
 
     [HttpGet("export-csv")]
+    [HttpGet("/api/admin/export")]
     public async Task<IActionResult> ExportCsv(
         [FromQuery] int? wardId = null,
         [FromQuery] int? categoryId = null,
@@ -167,11 +168,13 @@ public class AdminAnalyticsController(
     private static string StatusColor(string status) => status switch
     {
         "Submitted" => "#64748b",
+        "Triaged" => "#8b5cf6",
         "Assigned" => "#0284c7",
         "InProgress" => "#d97706",
         "Resolved" => "#16a34a",
         "Closed" => "#0f766e",
         "Reopened" => "#e11d48",
+        "Duplicate" => "#94a3b8",
         "Rejected" => "#475569",
         _ => "#64748b"
     };

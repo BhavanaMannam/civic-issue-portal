@@ -13,15 +13,19 @@ public class IssueWorkflowService(
     ISlaService slaService,
     INotificationService notificationService) : IIssueWorkflowService
 {
-    private static readonly Dictionary<string, string[]> StaffTransitions = new(StringComparer.OrdinalIgnoreCase)
+    public const int ReopenWindowDays = 7;
+
+    private static readonly Dictionary<string, string[]> AdminTransitions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Submitted"] = ["Assigned", "InProgress", "Rejected"],
-        ["Assigned"] = ["InProgress", "Resolved", "Rejected"],
+        ["Submitted"] = ["Triaged", "Assigned", "InProgress", "Duplicate", "Rejected"],
+        ["Triaged"] = ["Assigned", "InProgress", "Duplicate", "Rejected"],
+        ["Assigned"] = ["InProgress", "Resolved", "Duplicate", "Rejected"],
         ["InProgress"] = ["Resolved", "Assigned", "Rejected"],
         ["Resolved"] = ["Closed", "Reopened"],
         ["Reopened"] = ["Assigned", "InProgress", "Resolved", "Rejected"],
         ["Closed"] = ["Reopened"],
-        ["Rejected"] = ["Reopened"]
+        ["Rejected"] = ["Reopened"],
+        ["Duplicate"] = ["Reopened"]
     };
 
     private static readonly Dictionary<string, string[]> OfficerTransitions = new(StringComparer.OrdinalIgnoreCase)
@@ -33,15 +37,14 @@ public class IssueWorkflowService(
 
     private static readonly Dictionary<string, string[]> CitizenTransitions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["Resolved"] = ["Closed", "Reopened"],
-        ["Closed"] = ["Reopened"]
+        ["Resolved"] = ["Closed", "Reopened"]
     };
 
     public IReadOnlyList<string> GetAllowedTransitions(string currentStatus, string userRole)
     {
         var map = userRole switch
         {
-            "Admin" => StaffTransitions,
+            "Admin" => AdminTransitions,
             "FieldOfficer" => OfficerTransitions,
             "Citizen" => CitizenTransitions,
             _ => new Dictionary<string, string[]>()
@@ -73,66 +76,72 @@ public class IssueWorkflowService(
 
     public async Task<CivicIssue> AssignOfficerAsync(int issueId, AssignOfficerRequest request, int actingUserId)
     {
-        var issue = await db.CivicIssues
-            .Include(i => i.Category)
-            .FirstOrDefaultAsync(i => i.Id == issueId)
-            ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
+        CivicIssue? updatedIssue = null;
+        User? officer = null;
 
-        var officer = await db.Users
-            .FirstOrDefaultAsync(u => u.Id == request.OfficerId && u.Role == "FieldOfficer" && u.IsActive)
-            ?? throw new AppException("Target field officer not found or inactive.");
-
-        var oldStatus = issue.Status;
-        issue.AssignedOfficerId = officer.Id;
-
-        if (!string.IsNullOrWhiteSpace(request.Priority))
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
         {
-            var normalizedPriority = slaService.NormalizePriority(request.Priority);
-            if (normalizedPriority != issue.Priority)
+            await using var tx = await db.Database.BeginTransactionAsync();
+
+            var issue = await db.CivicIssues
+                .Include(i => i.Category)
+                .FirstOrDefaultAsync(i => i.Id == issueId)
+                ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
+
+            officer = await db.Users
+                .FirstOrDefaultAsync(u => u.Id == request.OfficerId && u.Role == "FieldOfficer" && u.IsActive)
+                ?? throw new AppException("Target field officer not found or inactive.");
+
+            var oldStatus = issue.Status;
+            issue.AssignedOfficerId = officer.Id;
+
+            if (!string.IsNullOrWhiteSpace(request.Priority))
             {
-                issue.Priority = normalizedPriority;
-                issue.SlaDueAt = slaService.CalculateDueDate(issue.Category.SlaHours, issue.Priority, issue.CreatedAt);
+                issue.Priority = slaService.NormalizePriority(request.Priority);
             }
-        }
 
-        if (issue.Status is "Submitted" or "Reopened")
-        {
-            issue.Status = "Assigned";
-        }
+            if (issue.Status is "Submitted" or "Triaged" or "Reopened")
+            {
+                issue.Status = "Assigned";
+            }
 
-        issue.UpdatedAt = DateTime.UtcNow;
+            issue.UpdatedAt = DateTime.UtcNow;
 
-        db.IssueStatusHistory.Add(new IssueStatusHistory
-        {
-            IssueId = issue.Id,
-            OldStatus = oldStatus,
-            NewStatus = issue.Status,
-            ChangedByUserId = actingUserId,
-            Notes = string.IsNullOrWhiteSpace(request.Notes)
-                ? $"Assigned to field officer {officer.FullName} ({officer.Department})."
-                : request.Notes.Trim(),
-            ChangedAt = DateTime.UtcNow
+            db.IssueStatusHistory.Add(new IssueStatusHistory
+            {
+                IssueId = issue.Id,
+                OldStatus = oldStatus,
+                NewStatus = issue.Status,
+                ChangedByUserId = actingUserId,
+                Notes = string.IsNullOrWhiteSpace(request.Notes)
+                    ? $"Triaged ({issue.Priority}) and assigned to field officer {officer.FullName} ({officer.Department})."
+                    : request.Notes.Trim(),
+                ChangedAt = DateTime.UtcNow
+            });
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            updatedIssue = issue;
         });
 
-        await db.SaveChangesAsync();
-
         await notificationService.CreateAsync(
-            officer.Id,
-            $"Assigned: {issue.TicketCode}",
-            $"You have been assigned '{issue.Title}' (Priority: {issue.Priority}).",
+            officer!.Id,
+            $"Assigned: {updatedIssue!.TicketCode}",
+            $"You have been assigned '{updatedIssue.Title}' (Priority: {updatedIssue.Priority}).",
             "Assignment",
-            issue.Id
+            updatedIssue.Id
         );
 
         await notificationService.CreateAsync(
-            issue.ReporterId,
-            $"Officer Assigned: {issue.TicketCode}",
+            updatedIssue.ReporterId,
+            $"Officer Assigned: {updatedIssue.TicketCode}",
             $"Field officer {officer.FullName} has been assigned to investigate your report.",
             "StatusChange",
-            issue.Id
+            updatedIssue.Id
         );
 
-        return issue;
+        return updatedIssue;
     }
 
     public async Task<CivicIssue> TransitionStatusAsync(
@@ -142,100 +151,131 @@ public class IssueWorkflowService(
         string actingRole,
         string? resolutionPhotoUrl = null)
     {
-        var issue = await db.CivicIssues
-            .Include(i => i.Category)
-            .FirstOrDefaultAsync(i => i.Id == issueId)
-            ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
+        CivicIssue? updatedIssue = null;
+        string oldStatus = "";
+        string targetStatus = "";
 
-        if (actingRole == "Citizen" && issue.ReporterId != actingUserId)
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
         {
-            throw new AppException("Only the original reporter can close or reopen this issue.", (int)HttpStatusCode.Forbidden);
-        }
+            await using var tx = await db.Database.BeginTransactionAsync();
 
-        if (actingRole == "FieldOfficer" && issue.AssignedOfficerId != actingUserId)
-        {
-            throw new AppException("You can only update issues assigned to you.", (int)HttpStatusCode.Forbidden);
-        }
+            var issue = await db.CivicIssues
+                .Include(i => i.Category)
+                .FirstOrDefaultAsync(i => i.Id == issueId)
+                ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
 
-        var allowed = GetAllowedTransitions(issue.Status, actingRole);
-        var targetStatus = allowed.FirstOrDefault(s => s.Equals(request.NewStatus.Trim(), StringComparison.OrdinalIgnoreCase));
-
-        if (targetStatus is null)
-        {
-            throw new AppException(
-                $"Invalid transition from '{issue.Status}' to '{request.NewStatus}' for role '{actingRole}'.",
-                (int)HttpStatusCode.BadRequest);
-        }
-
-        var oldStatus = issue.Status;
-        issue.Status = targetStatus;
-        issue.UpdatedAt = DateTime.UtcNow;
-
-        if (!string.IsNullOrWhiteSpace(resolutionPhotoUrl))
-        {
-            issue.ResolutionPhotoUrl = resolutionPhotoUrl;
-        }
-
-        if (targetStatus == "Resolved")
-        {
-            issue.ResolvedAt = DateTime.UtcNow;
-            if (!string.IsNullOrWhiteSpace(request.Notes))
+            if (actingRole == "Citizen" && issue.ReporterId != actingUserId)
             {
-                issue.ResolutionNotes = request.Notes.Trim();
+                throw new AppException("Only the original reporter can close or reopen this issue.", (int)HttpStatusCode.Forbidden);
             }
-        }
-        else if (targetStatus == "Reopened")
-        {
-            issue.ResolvedAt = null;
-            issue.SlaDueAt = slaService.CalculateDueDate(issue.Category.SlaHours, issue.Priority, DateTime.UtcNow);
-        }
 
-        db.IssueStatusHistory.Add(new IssueStatusHistory
-        {
-            IssueId = issue.Id,
-            OldStatus = oldStatus,
-            NewStatus = targetStatus,
-            ChangedByUserId = actingUserId,
-            Notes = string.IsNullOrWhiteSpace(request.Notes)
-                ? $"Status changed from {oldStatus} to {targetStatus}."
-                : request.Notes.Trim(),
-            ChangedAt = DateTime.UtcNow
+            if (actingRole == "FieldOfficer" && issue.AssignedOfficerId != actingUserId)
+            {
+                throw new AppException("You can only update issues assigned to you.", (int)HttpStatusCode.Forbidden);
+            }
+
+            var allowed = GetAllowedTransitions(issue.Status, actingRole);
+            var resolvedTarget = allowed.FirstOrDefault(s => s.Equals(request.NewStatus.Trim(), StringComparison.OrdinalIgnoreCase))
+                ?? throw new AppException(
+                    $"Invalid transition from '{issue.Status}' to '{request.NewStatus}' for role '{actingRole}'.",
+                    (int)HttpStatusCode.BadRequest);
+
+            // Business rule: Transitioning to Resolved requires a non-empty note
+            if (resolvedTarget == "Resolved" && string.IsNullOrWhiteSpace(request.Notes))
+            {
+                throw new AppException("A closing/resolution note is required when marking an issue as Resolved.");
+            }
+
+            // FR-17: Citizen can reopen a Resolved issue only within 7 days with a mandatory reason note
+            if (resolvedTarget == "Reopened" && actingRole == "Citizen")
+            {
+                if (string.IsNullOrWhiteSpace(request.Notes))
+                {
+                    throw new AppException("A reason note is required to reopen a resolved issue.");
+                }
+
+                if (issue.ResolvedAt.HasValue && (DateTime.UtcNow - issue.ResolvedAt.Value).TotalDays > ReopenWindowDays)
+                {
+                    throw new AppException($"Resolved issues can only be reopened within {ReopenWindowDays} days of resolution.");
+                }
+            }
+
+            oldStatus = issue.Status;
+            targetStatus = resolvedTarget;
+            issue.Status = targetStatus;
+            issue.UpdatedAt = DateTime.UtcNow;
+
+            if (!string.IsNullOrWhiteSpace(resolutionPhotoUrl))
+            {
+                issue.ResolutionPhotoUrl = resolutionPhotoUrl;
+            }
+
+            if (targetStatus == "Resolved")
+            {
+                issue.ResolvedAt = DateTime.UtcNow;
+                issue.ResolutionNotes = request.Notes!.Trim();
+            }
+            else if (targetStatus == "Reopened")
+            {
+                issue.ResolvedAt = null;
+                issue.SlaDueAt = slaService.CalculateDueDate(issue.Category.SlaHours, issue.Priority, DateTime.UtcNow);
+            }
+
+            db.IssueStatusHistory.Add(new IssueStatusHistory
+            {
+                IssueId = issue.Id,
+                OldStatus = oldStatus,
+                NewStatus = targetStatus,
+                ChangedByUserId = actingUserId,
+                Notes = string.IsNullOrWhiteSpace(request.Notes)
+                    ? $"Status changed from {oldStatus} to {targetStatus}."
+                    : request.Notes.Trim(),
+                ChangedAt = DateTime.UtcNow
+            });
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            updatedIssue = issue;
         });
 
-        await db.SaveChangesAsync();
-
-        if (issue.ReporterId != actingUserId)
+        if (updatedIssue!.ReporterId != actingUserId)
         {
             var title = targetStatus == "Resolved"
-                ? $"Resolved: {issue.TicketCode}"
-                : $"Update: {issue.TicketCode} ({targetStatus})";
+                ? $"Resolved: {updatedIssue.TicketCode}"
+                : $"Update: {updatedIssue.TicketCode} ({targetStatus})";
             var msg = targetStatus == "Resolved"
-                ? $"Your issue '{issue.Title}' has been marked Resolved. Please verify and submit your rating."
-                : $"Status of '{issue.Title}' changed from {oldStatus} to {targetStatus}.";
-            await notificationService.CreateAsync(issue.ReporterId, title, msg, targetStatus == "Resolved" ? "Resolution" : "StatusChange", issue.Id);
+                ? $"Your issue '{updatedIssue.Title}' has been marked Resolved. Please verify, rate it, or reopen within 7 days if unresolved."
+                : $"Status of '{updatedIssue.Title}' changed from {oldStatus} to {targetStatus}.";
+            await notificationService.CreateAsync(
+                updatedIssue.ReporterId,
+                title,
+                msg,
+                targetStatus == "Resolved" ? "Resolution" : "StatusChange",
+                updatedIssue.Id);
         }
 
         if (targetStatus == "Reopened")
         {
-            if (issue.AssignedOfficerId.HasValue)
+            if (updatedIssue.AssignedOfficerId.HasValue)
             {
                 await notificationService.CreateAsync(
-                    issue.AssignedOfficerId.Value,
-                    $"Reopened: {issue.TicketCode}",
-                    $"Citizen reopened '{issue.Title}'. Reason: {request.Notes ?? "Not specified"}.",
+                    updatedIssue.AssignedOfficerId.Value,
+                    $"Reopened: {updatedIssue.TicketCode}",
+                    $"Citizen reopened '{updatedIssue.Title}'. Reason: {request.Notes}.",
                     "StatusChange",
-                    issue.Id
+                    updatedIssue.Id
                 );
             }
             await notificationService.NotifyAdminsAsync(
-                $"Reopened: {issue.TicketCode}",
-                $"Issue '{issue.Title}' was reopened and needs review.",
+                $"Reopened: {updatedIssue.TicketCode}",
+                $"Issue '{updatedIssue.Title}' was reopened and needs review.",
                 "SlaAlert",
-                issue.Id
+                updatedIssue.Id
             );
         }
 
-        return issue;
+        return updatedIssue;
     }
 
     public async Task<CivicIssue> LinkDuplicateAsync(int issueId, LinkDuplicateRequest request, int actingUserId)
@@ -245,44 +285,55 @@ public class IssueWorkflowService(
             throw new AppException("An issue cannot be linked as a duplicate of itself.");
         }
 
-        var issue = await db.CivicIssues.FirstOrDefaultAsync(i => i.Id == issueId)
-            ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
+        CivicIssue? updatedIssue = null;
+        CivicIssue? parentIssue = null;
 
-        var parent = await db.CivicIssues.FirstOrDefaultAsync(i => i.Id == request.ParentIssueId)
-            ?? throw new AppException("Parent issue not found.", (int)HttpStatusCode.NotFound);
-
-        if (parent.ParentIssueId.HasValue)
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
         {
-            throw new AppException($"Parent issue {parent.TicketCode} is itself a duplicate. Link to the root issue instead.");
-        }
+            await using var tx = await db.Database.BeginTransactionAsync();
 
-        var oldStatus = issue.Status;
-        issue.ParentIssueId = parent.Id;
-        issue.Status = "Rejected";
-        issue.UpdatedAt = DateTime.UtcNow;
+            var issue = await db.CivicIssues.FirstOrDefaultAsync(i => i.Id == issueId)
+                ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
 
-        db.IssueStatusHistory.Add(new IssueStatusHistory
-        {
-            IssueId = issue.Id,
-            OldStatus = oldStatus,
-            NewStatus = "Rejected",
-            ChangedByUserId = actingUserId,
-            Notes = string.IsNullOrWhiteSpace(request.Notes)
-                ? $"Marked as duplicate of {parent.TicketCode}."
-                : request.Notes.Trim(),
-            ChangedAt = DateTime.UtcNow
+            parentIssue = await db.CivicIssues.FirstOrDefaultAsync(i => i.Id == request.ParentIssueId)
+                ?? throw new AppException("Parent issue not found.", (int)HttpStatusCode.NotFound);
+
+            if (parentIssue.ParentIssueId.HasValue)
+            {
+                throw new AppException($"Parent issue {parentIssue.TicketCode} is itself a duplicate. Link to the root issue instead.");
+            }
+
+            var oldStatus = issue.Status;
+            issue.ParentIssueId = parentIssue.Id;
+            issue.Status = "Duplicate";
+            issue.UpdatedAt = DateTime.UtcNow;
+
+            db.IssueStatusHistory.Add(new IssueStatusHistory
+            {
+                IssueId = issue.Id,
+                OldStatus = oldStatus,
+                NewStatus = "Duplicate",
+                ChangedByUserId = actingUserId,
+                Notes = string.IsNullOrWhiteSpace(request.Notes)
+                    ? $"Marked as duplicate of {parentIssue.TicketCode}."
+                    : request.Notes.Trim(),
+                ChangedAt = DateTime.UtcNow
+            });
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            updatedIssue = issue;
         });
 
-        await db.SaveChangesAsync();
-
         await notificationService.CreateAsync(
-            issue.ReporterId,
-            $"Duplicate Linked: {issue.TicketCode}",
-            $"Your report was linked to existing issue {parent.TicketCode} so updates are tracked together.",
+            updatedIssue!.ReporterId,
+            $"Duplicate Linked: {updatedIssue.TicketCode}",
+            $"Your report was linked to master ticket {parentIssue!.TicketCode} so updates are tracked together.",
             "Info",
-            parent.Id
+            parentIssue.Id
         );
 
-        return issue;
+        return updatedIssue;
     }
 }

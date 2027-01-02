@@ -142,6 +142,22 @@ public record LinkedDuplicateDto(
     DateTime CreatedAt
 );
 
+public record IssueMapMarkerDto(
+    int Id,
+    string TicketCode,
+    string Title,
+    string Status,
+    string Priority,
+    string CategoryName,
+    string CategoryColor,
+    string WardNumber,
+    decimal Latitude,
+    decimal Longitude,
+    string SlaStatus,
+    bool IsOverdue,
+    int UpvoteCount
+);
+
 public record PagedResult<T>(
     IReadOnlyList<T> Items,
     int TotalCount,

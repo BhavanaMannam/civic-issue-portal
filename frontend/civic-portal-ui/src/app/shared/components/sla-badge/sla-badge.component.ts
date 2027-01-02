@@ -63,8 +63,8 @@ export class SlaBadgeComponent {
     const abs = Math.abs(this.remainingHours);
     const fmt = abs >= 24 ? `${Math.round(abs / 24 * 10) / 10}d` : `${Math.round(abs * 10) / 10}h`;
     switch (this.slaStatus) {
-      case 'OnTrack': return `${fmt} left`;
-      case 'AtRisk': return `Due in ${fmt}`;
+      case 'OnTrack': return `On Track (${fmt})`;
+      case 'AtRisk': return `Due Soon (${fmt})`;
       case 'Overdue': return `Overdue ${fmt}`;
       case 'Met': return 'SLA Met';
       case 'Breached': return 'SLA Breached';

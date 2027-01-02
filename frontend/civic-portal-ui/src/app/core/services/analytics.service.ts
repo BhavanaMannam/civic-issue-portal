@@ -18,6 +18,6 @@ export class AnalyticsService {
     if (wardId) params = params.set('wardId', wardId);
     if (categoryId) params = params.set('categoryId', categoryId);
     if (status) params = params.set('status', status);
-    return this.http.get(`${this.baseUrl}/export-csv`, { params, responseType: 'blob' });
+    return this.http.get(`${API_BASE_URL}/api/admin/export`, { params, responseType: 'blob' });
   }
 }

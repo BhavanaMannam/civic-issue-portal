@@ -27,6 +27,7 @@ import { SlaBadgeComponent } from '../../../shared/components/sla-badge/sla-badg
           <select class="form-select form-select-sm" style="width:auto;" [(ngModel)]="statusFilter" (change)="loadQueue()">
             <option value="">Active &amp; Recent</option>
             <option value="Submitted">Submitted</option>
+            <option value="Triaged">Triaged</option>
             <option value="Assigned">Assigned</option>
             <option value="InProgress">In Progress</option>
             <option value="Reopened">Reopened</option>
@@ -159,6 +160,7 @@ import { SlaBadgeComponent } from '../../../shared/components/sla-badge/sla-badg
                   <option value="InProgress">InProgress</option>
                   <option value="Resolved">Resolved</option>
                   @if (auth.isAdmin()) {
+                    <option value="Triaged">Triaged</option>
                     <option value="Assigned">Assigned</option>
                     <option value="Closed">Closed</option>
                     <option value="Reopened">Reopened</option>
@@ -167,19 +169,28 @@ import { SlaBadgeComponent } from '../../../shared/components/sla-badge/sla-badg
                 </select>
               </div>
               <div class="mb-3">
-                <label class="form-label small fw-semibold">Work / Resolution Notes</label>
-                <textarea class="form-control" rows="3" [(ngModel)]="statusNotes" placeholder="Describe work completed or field observations..."></textarea>
+                <label class="form-label small fw-semibold">
+                  Work / Resolution Notes
+                  @if (nextStatus === 'Resolved') {
+                    <span class="text-danger">*</span>
+                  }
+                </label>
+                <textarea class="form-control" rows="3" [(ngModel)]="statusNotes" placeholder="Describe work completed or field observations (required for Resolved)..."></textarea>
               </div>
               @if (nextStatus === 'Resolved') {
                 <div class="mb-2">
-                  <label class="form-label small fw-semibold">Resolution Proof Photo (Optional)</label>
+                  <label class="form-label small fw-semibold">After-Fix Resolution Proof Photo (Recommended)</label>
                   <input type="file" class="form-control form-control-sm" accept=".jpg,.jpeg,.png,.webp" (change)="onResolutionFile($event)" />
                 </div>
               }
             </div>
             <div class="modal-footer">
               <button type="button" class="btn btn-sm btn-outline-secondary" (click)="activeStatusIssue = null">Cancel</button>
-              <button type="button" class="btn btn-sm btn-success" [disabled]="saving" (click)="submitStatus()">
+              <button
+                type="button"
+                class="btn btn-sm btn-success"
+                [disabled]="saving || (nextStatus === 'Resolved' && !statusNotes.trim())"
+                (click)="submitStatus()">
                 {{ saving ? 'Saving...' : 'Save Status Update' }}
               </button>
             </div>

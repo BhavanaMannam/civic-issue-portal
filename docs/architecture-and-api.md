@@ -8,15 +8,16 @@ CivicPulse is split cleanly into two independent tiers:
 Angular SPA (http://localhost:4200)
    ├── Core: Auth/Role Guards, JWT Interceptor, Typed Services & Models
    ├── Shared: Navbar, IssueCard, SlaBadge, StatusTimeline, MapPicker, PhotoCompare, UpvoteButton
-   └── Features: Public Feed/Detail, Auth, Citizen Report/My Issues, Officer Queue, Admin Analytics
+   └── Features: Public Feed/Map & Detail, Auth (/login, /register), Citizen Report & My Issues
+                 (with Notification Feed), Officer Queue, Admin Triage/Analytics/Export
             │
-            ▼  HTTPS/HTTP + JSON / multipart/form-data + Bearer JWT
+            ▼  HTTP/HTTPS + JSON / multipart/form-data + Bearer JWT
 ASP.NET Core Web API (http://localhost:5000)
    ├── Middleware: GlobalExceptionMiddleware (consistent JSON error payloads)
    ├── Controllers: Auth, Wards, Categories, Issues, Votes, Comments, Officer, Notifications, AdminAnalytics
    ├── Services: AuthService, IssueWorkflowService, SlaService, DuplicateFinderService,
    │             FileStorageService, NotificationService, CsvExportService
-   └── Data: AppDbContext (Pomelo.EntityFrameworkCore.MySql), Migrations, DbSeeder
+   └── Data: AppDbContext (Pomelo.EntityFrameworkCore.MySql), Transactional Writes, Migrations, DbSeeder
             │
             ▼
 MySQL 8.x (civic_portal_db) + wwwroot/uploads/{evidence,resolution}
@@ -40,92 +41,86 @@ MySQL 8.x (civic_portal_db) + wwwroot/uploads/{evidence,resolution}
 
 ---
 
-## 3. SLA Calculation & Evaluation Rules
+## 3. SLA Calculation & Evaluation Rules (FR-09, FR-14)
 
-`SlaService` computes `SlaDueAt` from `IssueCategory.SlaHours` scaled by priority:
-
-| Priority | Multiplier | Minimum |
-| :--- | :--- | :--- |
-| `Critical` | `0.5x` | 6 hours |
-| `High` | `0.75x` | 8 hours |
-| `Medium` | `1.0x` | 4 hours |
-| `Low` | `1.25x` | 4 hours |
-
-Evaluation states:
-- **Cancelled:** Issue status is `Rejected`
-- **Met / Breached:** Issue is `Resolved` or `Closed` (compared against `ResolvedAt <= SlaDueAt`)
-- **Overdue:** Active issue with `SlaDueAt < UtcNow`
-- **AtRisk:** Active issue with remaining time <= `min(4h, 25% of SLA window)`
-- **OnTrack:** Active issue within healthy SLA window
+- `SlaDueAt = CreatedAt.AddHours(Category.SlaHours)`
+- Evaluation states:
+  - **Cancelled:** Status is `Duplicate` or `Rejected`
+  - **SLA Met / Breached:** Status is `Resolved` or `Closed` (checked via `ResolvedAt <= SlaDueAt`)
+  - **Overdue:** Active issue with `UtcNow > SlaDueAt`
+  - **Due Soon (`AtRisk`):** Active issue with remaining time <= `min(6h, 25% of SLA window)`
+  - **On Track:** Active issue within healthy SLA window
 
 ---
 
-## 4. Workflow State Transitions
+## 4. Workflow State Machine & Transactional Rules
 
 | Current Status | Admin | FieldOfficer (assigned) | Citizen (reporter) |
 | :--- | :--- | :--- | :--- |
-| `Submitted` | `Assigned`, `InProgress`, `Rejected` | — | — |
-| `Assigned` | `InProgress`, `Resolved`, `Rejected` | `InProgress`, `Resolved` | — |
+| `Submitted` | `Triaged`, `Assigned`, `InProgress`, `Duplicate`, `Rejected` | — | — |
+| `Triaged` | `Assigned`, `InProgress`, `Duplicate`, `Rejected` | — | — |
+| `Assigned` | `InProgress`, `Resolved`, `Duplicate`, `Rejected` | `InProgress`, `Resolved` | — |
 | `InProgress` | `Resolved`, `Assigned`, `Rejected` | `Resolved` | — |
-| `Resolved` | `Closed`, `Reopened` | — | `Closed`, `Reopened` |
+| `Resolved` | `Closed`, `Reopened` | — | `Closed` (via feedback rating), `Reopened` (within 7 days w/ reason) |
 | `Reopened` | `Assigned`, `InProgress`, `Resolved`, `Rejected` | `InProgress`, `Resolved` | — |
-| `Closed` | `Reopened` | — | `Reopened` |
-| `Rejected` | `Reopened` | — | — |
+| `Closed` | `Reopened` | — | — |
+| `Duplicate` / `Rejected` | `Reopened` | — | — |
+
+Key enforcement rules:
+- All status updates + `IssueStatusHistory` entries, ticket creation + initial vote/history, upvote toggling + `UpvoteCount` updates, and feedback submission + auto-close execute inside explicit EF Core database transactions wrapped in `CreateExecutionStrategy()`.
+- Transitioning to `Resolved` requires a non-empty closing/resolution note.
+- Citizens may reopen a `Resolved` issue **only within 7 days** of `ResolvedAt` with a mandatory reason note.
 
 ---
 
 ## 5. REST API Endpoints
 
 ### Auth (`/api/auth`)
-- `POST /register` — Register a new citizen account (returns JWT + profile)
+- `POST /register` — Register citizen account (returns JWT + profile)
 - `POST /login` — Authenticate with email/password (returns JWT + profile)
 - `GET /me` `[Auth]` — Get current user profile
 - `GET /officers` `[Admin, FieldOfficer]` — List active field officers with workload counts
 
 ### Master Data (`/api/wards`, `/api/categories`)
 - `GET /api/wards?includeInactive=false` — List wards with open issue counts
-- `POST /api/wards` `[Admin]` — Create a ward
+- `POST /api/wards` `[Admin]` — Create ward
 - `DELETE /api/wards/{id}` `[Admin]` — Toggle ward active state
-- `GET /api/categories?includeInactive=false` — List categories with SLA hours and open counts
+- `GET /api/categories?includeInactive=false` — List categories & SLA hours
 - `POST /api/categories` `[Admin]` — Create category
-- `PUT /api/categories/{id}` `[Admin]` — Update category
+- `PUT /api/categories/{id}` `[Admin]` — Update category & SLA hours
 
 ### Issues (`/api/issues`)
 - `GET /` — Filtered, sorted, paginated public issue feed
-- `GET /mine` `[Auth]` — Issues reported by the authenticated user
-- `GET /{id}` — Full detail view including status history, comments, feedback, linked duplicates, and allowed transitions
-- `POST /check-duplicates` `[Auth]` — Check nearby similar issues (Haversine + Jaccard)
+- `GET /map` — Lightweight marker list for Leaflet map view (up to 500 pinned issues)
+- `GET /duplicates` `[Auth]` — Query-param duplicate finder (same ward/category + Haversine/Jaccard)
+- `POST /check-duplicates` `[Auth]` — JSON-body duplicate finder
+- `GET /mine` `[Auth]` — Issues reported by authenticated user
+- `GET /{id}` — Full issue detail, timeline, comments, feedback, duplicates, allowed next transitions
 - `POST /` `[Auth]` — Create issue (`multipart/form-data`, optional `evidencePhoto`)
-- `PATCH /{id}/citizen-status` `[Citizen, Admin]` — Reporter closes or reopens a resolved issue
-- `POST /{id}/feedback` `[Auth]` — Reporter submits 1–5 star rating after resolution
+- `PATCH /{id}/assign` `[Admin]` — Triage priority & assign Field Officer
+- `PATCH /{id}/duplicate` `[Admin]` — Mark issue as `Duplicate` referencing `ParentIssueId`
+- `PATCH /{id}/status` `[FieldOfficer, Admin]` — Transition status (`multipart/form-data`, optional `resolutionPhoto`)
+- `POST /{id}/feedback` `[Citizen]` — Rate 1–5 stars & atomically close resolved issue
+- `POST /{id}/reopen` `[Citizen]` — Reopen resolved issue within 7 days with mandatory reason
+- `PATCH /{id}/citizen-status` `[Citizen, Admin]` — Alternate citizen close/reopen endpoint
 
 ### Engagement
-- `POST /api/issues/{issueId}/votes` `[Auth]` — Toggle upvote
-- `GET /api/issues/{issueId}/comments` — List comments (internal notes filtered to staff)
-- `POST /api/issues/{issueId}/comments` `[Auth]` — Post comment (`isInternalNote` respected for staff)
+- `POST /api/issues/{id}/vote` (alias `/votes`) `[Auth]` — Transactional upvote toggle
+- `GET /api/issues/{id}/comments` — List comments (internal staff notes filtered to staff)
+- `POST /api/issues/{id}/comments` `[Auth]` — Post comment (officers/admins badged Official; optional internal note)
 
-### Officer & Admin Workflow (`/api/officer`)
-- `GET /queue` `[FieldOfficer, Admin]` — SLA-sorted dispatch queue
-- `POST /issues/{issueId}/assign` `[Admin]` — Assign field officer and optionally update priority
-- `PATCH /issues/{issueId}/status` `[FieldOfficer, Admin]` — Transition status (`multipart/form-data`, optional `resolutionPhoto`)
-- `POST /issues/{issueId}/link-duplicate` `[Admin]` — Mark issue as duplicate of a parent ticket
+### Officer Queue (`/api/officer`)
+- `GET /assigned` (alias `/queue`) `[FieldOfficer, Admin]` — SLA-ordered work queue
+- `POST /issues/{id}/assign` `[Admin]` — Assign officer (alias of `PATCH /api/issues/{id}/assign`)
+- `PATCH /issues/{id}/status` `[FieldOfficer, Admin]` — Status update (alias of `PATCH /api/issues/{id}/status`)
+- `POST /issues/{id}/link-duplicate` `[Admin]` — Mark duplicate (alias of `PATCH /api/issues/{id}/duplicate`)
 
 ### Notifications (`/api/notifications`)
-- `GET /` `[Auth]` — Fetch recent notifications
+- `GET /` `[Auth]` — List user notifications
 - `GET /unread-count` `[Auth]` — Unread counter
-- `PATCH /{id}/read` `[Auth]` — Mark single notification read
+- `PATCH /{id}/read` `[Auth]` — Mark notification read
 - `POST /read-all` `[Auth]` — Mark all notifications read
 
-### Admin Analytics (`/api/admin/analytics`)
-- `GET /` `[Admin]` — City-wide KPIs, status/category/ward/priority breakdowns, officer metrics, 14-day trend
-- `GET /export-csv` `[Admin]` — Download UTF-8 BOM CSV export using `CsvHelper`
-
----
-
-## 6. Security & Reliability Notes
-
-- Passwords hashed using `BCrypt.Net-Next`
-- JWT Bearer authentication validated with issuer, audience, signing key, and lifetime checks
-- Image uploads validated by extension, file size (5 MB), and binary magic bytes (JPG/PNG/WEBP)
-- Global exception middleware returns structured JSON `{ status, error, traceId, timestamp }` without leaking stack traces
-- Note on MySQL server version: `Program.cs` uses an explicit `MySqlServerVersion(new Version(8, 0, 36))` so startup, compilation, and design-time EF Core tooling operate cleanly without requiring a live connection during build.
+### Admin Analytics & Export
+- `GET /api/admin/analytics` `[Admin]` — KPIs, status/category/ward/priority breakdowns, officer metrics, 14-day trend
+- `GET /api/admin/export` (alias `/api/admin/analytics/export-csv`) `[Admin]` — Filtered CSV export (`wardId`, `categoryId`, `status`)

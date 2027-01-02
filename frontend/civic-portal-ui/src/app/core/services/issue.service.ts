@@ -9,6 +9,7 @@ import {
   IssueComment,
   IssueDetail,
   IssueFilterParams,
+  IssueMapMarker,
   IssueSummary,
   PagedResult,
   VoteToggleResponse
@@ -33,6 +34,15 @@ export class IssueService {
     return this.http.get<PagedResult<IssueSummary>>(`${this.baseUrl}/issues`, { params });
   }
 
+  getMapMarkers(filters: { wardId?: number | null; categoryId?: number | null; status?: string; overdueOnly?: boolean } = {}): Observable<IssueMapMarker[]> {
+    let params = new HttpParams();
+    if (filters.wardId) params = params.set('wardId', filters.wardId);
+    if (filters.categoryId) params = params.set('categoryId', filters.categoryId);
+    if (filters.status) params = params.set('status', filters.status);
+    if (filters.overdueOnly) params = params.set('overdueOnly', 'true');
+    return this.http.get<IssueMapMarker[]>(`${this.baseUrl}/issues/map`, { params });
+  }
+
   getMyIssues(status?: string): Observable<IssueSummary[]> {
     let params = new HttpParams();
     if (status) params = params.set('status', status);
@@ -52,7 +62,7 @@ export class IssueService {
   }
 
   toggleUpvote(issueId: number): Observable<VoteToggleResponse> {
-    return this.http.post<VoteToggleResponse>(`${this.baseUrl}/issues/${issueId}/votes`, {});
+    return this.http.post<VoteToggleResponse>(`${this.baseUrl}/issues/${issueId}/vote`, {});
   }
 
   addComment(issueId: number, content: string, isInternalNote = false): Observable<IssueComment> {
@@ -69,6 +79,10 @@ export class IssueService {
     });
   }
 
+  reopenIssue(issueId: number, reason: string): Observable<IssueSummary> {
+    return this.http.post<IssueSummary>(`${this.baseUrl}/issues/${issueId}/reopen`, { reason });
+  }
+
   submitFeedback(issueId: number, stars: number, feedbackText?: string): Observable<FeedbackItem> {
     return this.http.post<FeedbackItem>(`${this.baseUrl}/issues/${issueId}/feedback`, {
       stars,
@@ -81,11 +95,11 @@ export class IssueService {
       .set('assignedToMeOnly', String(assignedToMeOnly))
       .set('overdueOnly', String(overdueOnly));
     if (status) params = params.set('status', status);
-    return this.http.get<IssueSummary[]>(`${this.baseUrl}/officer/queue`, { params });
+    return this.http.get<IssueSummary[]>(`${this.baseUrl}/officer/assigned`, { params });
   }
 
   assignOfficer(issueId: number, officerId: number, priority?: string, notes?: string): Observable<IssueSummary> {
-    return this.http.post<IssueSummary>(`${this.baseUrl}/officer/issues/${issueId}/assign`, {
+    return this.http.patch<IssueSummary>(`${this.baseUrl}/issues/${issueId}/assign`, {
       officerId,
       priority,
       notes
@@ -93,11 +107,11 @@ export class IssueService {
   }
 
   updateOfficerStatus(issueId: number, formData: FormData): Observable<IssueSummary> {
-    return this.http.patch<IssueSummary>(`${this.baseUrl}/officer/issues/${issueId}/status`, formData);
+    return this.http.patch<IssueSummary>(`${this.baseUrl}/issues/${issueId}/status`, formData);
   }
 
   linkDuplicate(issueId: number, parentIssueId: number, notes?: string): Observable<IssueSummary> {
-    return this.http.post<IssueSummary>(`${this.baseUrl}/officer/issues/${issueId}/link-duplicate`, {
+    return this.http.patch<IssueSummary>(`${this.baseUrl}/issues/${issueId}/duplicate`, {
       parentIssueId,
       notes
     });

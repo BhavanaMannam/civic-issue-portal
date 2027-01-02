@@ -28,6 +28,10 @@ public record SubmitFeedbackRequest(
     [MaxLength(500)] string? FeedbackText
 );
 
+public record ReopenIssueRequest(
+    [Required, MinLength(5), MaxLength(500)] string Reason
+);
+
 public record VoteToggleResponse(
     int IssueId,
     int UpvoteCount,

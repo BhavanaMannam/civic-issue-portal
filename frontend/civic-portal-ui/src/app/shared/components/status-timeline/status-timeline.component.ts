@@ -73,11 +73,13 @@ import { StatusHistoryItem } from '../../../core/models/issue.model';
       box-shadow: 0 0 0 1px #cbd5e1;
     }
     .marker-submitted { background: #e2e8f0; color: #334155; }
+    .marker-triaged { background: #ede9fe; color: #6d28d9; }
     .marker-assigned { background: #e0f2fe; color: #0369a1; }
     .marker-inprogress { background: #fef3c7; color: #b45309; }
     .marker-resolved { background: #dcfce7; color: #15803d; }
     .marker-closed { background: #ccfbf1; color: #0f766e; }
     .marker-reopened { background: #ffe4e6; color: #be123c; }
+    .marker-duplicate { background: #e2e8f0; color: #475569; }
     .marker-rejected { background: #e2e8f0; color: #475569; }
     .timeline-content {
       flex: 1;
@@ -94,11 +96,13 @@ export class StatusTimelineComponent {
   statusIcon(status: string): string {
     switch (status) {
       case 'Submitted': return 'bi-send';
+      case 'Triaged': return 'bi-funnel';
       case 'Assigned': return 'bi-person-check';
       case 'InProgress': return 'bi-tools';
       case 'Resolved': return 'bi-check-lg';
       case 'Closed': return 'bi-patch-check-fill';
       case 'Reopened': return 'bi-arrow-counterclockwise';
+      case 'Duplicate': return 'bi-layers';
       case 'Rejected': return 'bi-x-lg';
       default: return 'bi-circle';
     }

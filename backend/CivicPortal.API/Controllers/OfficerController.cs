@@ -18,6 +18,7 @@ public class OfficerController(
     ISlaService slaService) : ControllerBase
 {
     [HttpGet("queue")]
+    [HttpGet("assigned")]
     public async Task<ActionResult<IReadOnlyList<IssueSummaryDto>>> GetQueue(
         [FromQuery] string? status = null,
         [FromQuery] bool assignedToMeOnly = true,
@@ -46,7 +47,7 @@ public class OfficerController(
         }
         else
         {
-            query = query.Where(i => i.Status != "Rejected");
+            query = query.Where(i => i.Status != "Rejected" && i.Status != "Duplicate");
         }
 
         if (overdueOnly)

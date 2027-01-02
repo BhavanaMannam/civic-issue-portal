@@ -9,9 +9,24 @@ export const routes: Routes = [
       import('./features/public-issues/issue-feed/issue-feed.component').then((m) => m.IssueFeedComponent)
   },
   {
+    path: 'issues',
+    loadComponent: () =>
+      import('./features/public-issues/issue-feed/issue-feed.component').then((m) => m.IssueFeedComponent)
+  },
+  {
     path: 'issues/:id',
     loadComponent: () =>
       import('./features/public-issues/issue-detail/issue-detail.component').then((m) => m.IssueDetailComponent)
+  },
+  {
+    path: 'login',
+    redirectTo: 'auth/login',
+    pathMatch: 'full'
+  },
+  {
+    path: 'register',
+    redirectTo: 'auth/register',
+    pathMatch: 'full'
   },
   {
     path: 'auth/login',

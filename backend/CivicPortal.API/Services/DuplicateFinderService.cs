@@ -22,6 +22,8 @@ public class DuplicateFinderService(AppDbContext db) : IDuplicateFinderService
                 i.CategoryId == request.CategoryId &&
                 i.ParentIssueId == null &&
                 i.Status != "Rejected" &&
+                i.Status != "Duplicate" &&
+                i.Status != "Closed" &&
                 i.CreatedAt >= cutoff)
             .OrderByDescending(i => i.CreatedAt)
             .Take(60)

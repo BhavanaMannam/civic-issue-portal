@@ -11,43 +11,59 @@ using Microsoft.EntityFrameworkCore;
 namespace CivicPortal.API.Controllers;
 
 [ApiController]
-[Route("api/issues/{issueId:int}/votes")]
 public class VotesController(AppDbContext db) : ControllerBase
 {
     [Authorize]
-    [HttpPost]
+    [HttpPost("api/issues/{issueId:int}/vote")]
+    [HttpPost("api/issues/{issueId:int}/votes")]
     public async Task<ActionResult<VoteToggleResponse>> ToggleUpvote(int issueId)
     {
         var userId = int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id)
             ? id
             : throw new UnauthorizedAccessException("Invalid user token.");
 
-        var issue = await db.CivicIssues.FirstOrDefaultAsync(i => i.Id == issueId)
-            ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
+        VoteToggleResponse? response = null;
 
-        var existing = await db.IssueVotes
-            .FirstOrDefaultAsync(v => v.IssueId == issueId && v.UserId == userId);
+        var strategy = db.Database.CreateExecutionStrategy();
+        await strategy.ExecuteAsync(async () =>
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
 
-        bool hasUpvoted;
-        if (existing is not null)
-        {
-            db.IssueVotes.Remove(existing);
-            issue.UpvoteCount = Math.Max(0, issue.UpvoteCount - 1);
-            hasUpvoted = false;
-        }
-        else
-        {
-            db.IssueVotes.Add(new IssueVote
+            var issue = await db.CivicIssues.FirstOrDefaultAsync(i => i.Id == issueId)
+                ?? throw new AppException("Issue not found.", (int)HttpStatusCode.NotFound);
+
+            if (issue.Status is "Duplicate" or "Rejected")
             {
-                IssueId = issueId,
-                UserId = userId,
-                CreatedAt = DateTime.UtcNow
-            });
-            issue.UpvoteCount += 1;
-            hasUpvoted = true;
-        }
+                throw new AppException("Cannot upvote a duplicate or rejected issue.");
+            }
 
-        await db.SaveChangesAsync();
-        return Ok(new VoteToggleResponse(issue.Id, issue.UpvoteCount, hasUpvoted));
+            var existing = await db.IssueVotes
+                .FirstOrDefaultAsync(v => v.IssueId == issueId && v.UserId == userId);
+
+            bool hasUpvoted;
+            if (existing is not null)
+            {
+                db.IssueVotes.Remove(existing);
+                issue.UpvoteCount = Math.Max(0, issue.UpvoteCount - 1);
+                hasUpvoted = false;
+            }
+            else
+            {
+                db.IssueVotes.Add(new IssueVote
+                {
+                    IssueId = issueId,
+                    UserId = userId,
+                    CreatedAt = DateTime.UtcNow
+                });
+                issue.UpvoteCount += 1;
+                hasUpvoted = true;
+            }
+
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            response = new VoteToggleResponse(issue.Id, issue.UpvoteCount, hasUpvoted);
+        });
+
+        return Ok(response);
     }
 }

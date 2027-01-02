@@ -12,29 +12,31 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { Chart, registerables } from 'chart.js';
 import { AnalyticsService } from '../../../core/services/analytics.service';
+import { AuthService } from '../../../core/services/auth.service';
+import { IssueService } from '../../../core/services/issue.service';
 import { MasterDataService } from '../../../core/services/master-data.service';
+import { IssueSummary } from '../../../core/models/issue.model';
+import { OfficerSummary } from '../../../core/models/auth.model';
 import { AdminAnalytics, IssueCategory, Ward } from '../../../core/models/master-data.model';
+import { SlaBadgeComponent } from '../../../shared/components/sla-badge/sla-badge.component';
 
 Chart.register(...registerables);
 
 @Component({
   selector: 'app-admin-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink],
+  imports: [CommonModule, FormsModule, RouterLink, SlaBadgeComponent],
   template: `
     <section class="page-header">
       <div class="container d-flex flex-wrap justify-content-between align-items-center gap-3">
         <div>
           <h1 class="fw-bold h2 mb-1"><i class="bi bi-graph-up-arrow me-2"></i>Municipal Analytics &amp; Administration</h1>
-          <p class="mb-0 small">Monitor city-wide SLA compliance, officer throughput, ward hotspots, and master data.</p>
+          <p class="mb-0 small">Triage incoming tickets, assign officers, monitor SLA compliance, manage master data, and export CSV reports.</p>
         </div>
-        <div class="d-flex gap-2">
+        <div class="d-flex flex-wrap gap-2 align-items-center">
           <a routerLink="/officer/queue" class="btn btn-outline-light btn-sm">
             <i class="bi bi-kanban me-1"></i>Dispatch Queue
           </a>
-          <button type="button" class="btn btn-warning btn-sm fw-semibold text-dark" (click)="exportCsv()" [disabled]="exporting">
-            <i class="bi bi-download me-1"></i>{{ exporting ? 'Exporting...' : 'Export CSV' }}
-          </button>
         </div>
       </div>
     </section>
@@ -60,7 +62,7 @@ Chart.register(...registerables);
               <div class="kpi-value" [ngClass]="analytics.slaCompliancePercent >= 80 ? 'text-success' : 'text-warning'">
                 {{ analytics.slaCompliancePercent }}%
               </div>
-              <div class="small text-danger mt-1 fw-medium">{{ analytics.overdueIssues }} overdue &bull; {{ analytics.atRiskIssues }} at risk</div>
+              <div class="small text-danger mt-1 fw-medium">{{ analytics.overdueIssues }} overdue &bull; {{ analytics.atRiskIssues }} due soon</div>
             </div>
           </div>
           <div class="col-6 col-lg-3">
@@ -78,6 +80,121 @@ Chart.register(...registerables);
               </div>
               <div class="small text-muted mt-1">Across {{ analytics.totalRatings }} ratings</div>
             </div>
+          </div>
+        </div>
+
+        <!-- Filtered CSV Export Strip -->
+        <div class="civic-card p-3 mb-4">
+          <div class="row g-2 align-items-end">
+            <div class="col-md-3">
+              <label class="form-label small fw-semibold text-muted mb-1">Export Ward</label>
+              <select class="form-select form-select-sm" [(ngModel)]="exportWardId">
+                <option [ngValue]="null">All Wards</option>
+                @for (w of wards; track w.id) {
+                  <option [ngValue]="w.id">{{ w.wardNumber }} - {{ w.name }}</option>
+                }
+              </select>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small fw-semibold text-muted mb-1">Export Category</label>
+              <select class="form-select form-select-sm" [(ngModel)]="exportCategoryId">
+                <option [ngValue]="null">All Categories</option>
+                @for (c of categories; track c.id) {
+                  <option [ngValue]="c.id">{{ c.name }}</option>
+                }
+              </select>
+            </div>
+            <div class="col-md-3">
+              <label class="form-label small fw-semibold text-muted mb-1">Export Status</label>
+              <select class="form-select form-select-sm" [(ngModel)]="exportStatus">
+                <option value="">All Statuses</option>
+                <option value="Submitted">Submitted</option>
+                <option value="Triaged">Triaged</option>
+                <option value="Assigned">Assigned</option>
+                <option value="InProgress">InProgress</option>
+                <option value="Resolved">Resolved</option>
+                <option value="Closed">Closed</option>
+                <option value="Reopened">Reopened</option>
+                <option value="Duplicate">Duplicate</option>
+              </select>
+            </div>
+            <div class="col-md-3">
+              <button type="button" class="btn btn-sm btn-warning fw-semibold text-dark w-100" (click)="exportCsv()" [disabled]="exporting">
+                <i class="bi bi-download me-1"></i>{{ exporting ? 'Exporting...' : 'Download Filtered CSV' }}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Triage Queue Table -->
+        <div class="civic-card p-3 mb-4">
+          <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <div>
+              <h6 class="fw-bold mb-0"><i class="bi bi-funnel-fill me-2 text-primary"></i>Incoming Triage &amp; Assignment</h6>
+              <div class="small text-muted">Assign priority and field officers, or link duplicate tickets to a master report.</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-outline-secondary" (click)="loadTriageQueue()">
+              <i class="bi bi-arrow-clockwise me-1"></i>Refresh
+            </button>
+          </div>
+
+          @if (triageMsg) {
+            <div class="alert alert-success py-2 small">{{ triageMsg }}</div>
+          }
+
+          <div class="table-responsive">
+            <table class="table table-hover align-middle small mb-0">
+              <thead class="table-light text-uppercase text-muted">
+                <tr>
+                  <th>Ticket</th>
+                  <th>Issue &amp; Ward</th>
+                  <th>Priority</th>
+                  <th>Status</th>
+                  <th>SLA</th>
+                  <th>Officer</th>
+                  <th class="text-end">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (issue of triageIssues; track issue.id) {
+                  <tr>
+                    <td>
+                      <a [routerLink]="['/issues', issue.id]" class="fw-bold text-decoration-none tabular-nums">{{ issue.ticketCode }}</a>
+                      <div class="text-muted">{{ issue.categoryName }}</div>
+                    </td>
+                    <td>
+                      <div class="fw-semibold text-dark">{{ issue.title }}</div>
+                      <div class="text-muted">{{ issue.wardNumber }} &bull; {{ issue.addressLandmark }}</div>
+                    </td>
+                    <td>
+                      <span class="priority-pill" [ngClass]="'priority-' + issue.priority.toLowerCase()">{{ issue.priority }}</span>
+                    </td>
+                    <td>
+                      <span class="status-pill" [ngClass]="'status-' + issue.status.toLowerCase()">{{ issue.status }}</span>
+                    </td>
+                    <td>
+                      <app-sla-badge
+                        [slaStatus]="issue.slaStatus"
+                        [remainingHours]="issue.slaRemainingHours"
+                        [dueAt]="issue.slaDueAt" />
+                    </td>
+                    <td>{{ issue.assignedOfficerName || 'Unassigned' }}</td>
+                    <td class="text-end text-nowrap">
+                      <button type="button" class="btn btn-sm btn-civic-primary me-1" (click)="openAssignModal(issue)">
+                        Triage / Assign
+                      </button>
+                      <button type="button" class="btn btn-sm btn-outline-secondary" (click)="openDuplicateModal(issue)">
+                        Duplicate
+                      </button>
+                    </td>
+                  </tr>
+                } @empty {
+                  <tr>
+                    <td colspan="7" class="text-center text-muted py-3">All incoming issues are triaged and assigned.</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
           </div>
         </div>
 
@@ -163,7 +280,7 @@ Chart.register(...registerables);
                 Wards ({{ wards.length }})
               </button>
               <button type="button" class="btn" [ngClass]="adminTab === 'categories' ? 'btn-dark' : 'btn-outline-secondary'" (click)="adminTab = 'categories'">
-                Categories ({{ categories.length }})
+                Categories &amp; SLA ({{ categories.length }})
               </button>
             </div>
           </div>
@@ -230,7 +347,7 @@ Chart.register(...registerables);
             <div class="table-responsive">
               <table class="table table-sm align-middle small mb-0">
                 <thead class="table-light">
-                  <tr><th>Category</th><th>Department</th><th class="text-center">SLA Hours</th><th class="text-center">Open Issues</th></tr>
+                  <tr><th>Category</th><th>Department</th><th class="text-center">SLA Hours</th><th class="text-center">Open Issues</th><th class="text-end">Action</th></tr>
                 </thead>
                 <tbody>
                   @for (c of categories; track c.id) {
@@ -240,8 +357,22 @@ Chart.register(...registerables);
                         <strong>{{ c.name }}</strong>
                       </td>
                       <td class="text-muted">{{ c.departmentName }}</td>
-                      <td class="text-center tabular-nums">{{ c.slaHours }}h</td>
+                      <td class="text-center tabular-nums">
+                        @if (editingCatId === c.id) {
+                          <input type="number" class="form-control form-control-sm d-inline-block text-center" style="width:76px;" min="1" max="720" [(ngModel)]="editingCatSla" />
+                        } @else {
+                          {{ c.slaHours }}h
+                        }
+                      </td>
                       <td class="text-center tabular-nums">{{ c.openIssueCount }}</td>
+                      <td class="text-end">
+                        @if (editingCatId === c.id) {
+                          <button type="button" class="btn btn-sm btn-success py-0 px-2 me-1" (click)="saveCategorySla(c)">Save</button>
+                          <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" (click)="editingCatId = null">Cancel</button>
+                        } @else {
+                          <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" (click)="startEditCategory(c)">Edit SLA</button>
+                        }
+                      </td>
                     </tr>
                   }
                 </tbody>
@@ -251,6 +382,82 @@ Chart.register(...registerables);
         </div>
       }
     </div>
+
+    <!-- Assign / Triage Modal -->
+    @if (assignIssue) {
+      <div class="modal d-block bg-dark bg-opacity-50" tabindex="-1">
+        <div class="modal-dialog modal-dialog-centered">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h6 class="modal-title fw-bold">Triage &amp; Assign &mdash; {{ assignIssue.ticketCode }}</h6>
+              <button type="button" class="btn-close" (click)="assignIssue = null"></button>
+            </div>
+            <div class="modal-body">
+              <p class="small text-muted mb-3">{{ assignIssue.title }}</p>
+              <div class="mb-3">
+                <label class="form-label small fw-semibold">Priority</label>
+                <select class="form-select" [(ngModel)]="assignPriority">
+                  <option value="Low">Low</option>
+                  <option value="Medium">Medium</option>
+                  <option value="High">High</option>
+                  <option value="Critical">Critical</option>
+                </select>
+              </div>
+              <div class="mb-3">
+                <label class="form-label small fw-semibold">Field Officer</label>
+                <select class="form-select" [(ngModel)]="assignOfficerId">
+                  <option [ngValue]="null">Choose officer...</option>
+                  @for (o of officers; track o.id) {
+                    <option [ngValue]="o.id">{{ o.fullName }} ({{ o.department }} &bull; {{ o.activeAssignedCount }} active)</option>
+                  }
+                </select>
+              </div>
+              <div class="mb-2">
+                <label class="form-label small fw-semibold">Triage Note</label>
+                <input type="text" class="form-control" [(ngModel)]="assignNotes" placeholder="Optional dispatch instructions" />
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-sm btn-outline-secondary" (click)="assignIssue = null">Cancel</button>
+              <button type="button" class="btn btn-sm btn-civic-primary" [disabled]="!assignOfficerId" (click)="confirmAssign()">
+                Assign Officer
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    }
+
+    <!-- Duplicate Link Modal -->
+    @if (dupIssue) {
+      <div class="modal d-block bg-dark bg-opacity-50" tabindex="-1">
+        <div class="modal-dialog modal-dialog-centered">
+          <div class="modal-content">
+            <div class="modal-header">
+              <h6 class="modal-title fw-bold">Mark Duplicate &mdash; {{ dupIssue.ticketCode }}</h6>
+              <button type="button" class="btn-close" (click)="dupIssue = null"></button>
+            </div>
+            <div class="modal-body">
+              <p class="small text-muted mb-3">Link <strong>{{ dupIssue.title }}</strong> to an existing master ticket ID.</p>
+              <div class="mb-3">
+                <label class="form-label small fw-semibold">Master Issue ID</label>
+                <input type="number" class="form-control" [(ngModel)]="dupParentId" placeholder="e.g. 1" />
+              </div>
+              <div class="mb-2">
+                <label class="form-label small fw-semibold">Notes (Optional)</label>
+                <input type="text" class="form-control" [(ngModel)]="dupNotes" placeholder="Reason for merging as duplicate" />
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-sm btn-outline-secondary" (click)="dupIssue = null">Cancel</button>
+              <button type="button" class="btn btn-sm btn-danger" [disabled]="!dupParentId" (click)="confirmDuplicate()">
+                Mark as Duplicate
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    }
   `
 })
 export class AdminDashboardComponent implements OnInit, AfterViewInit, OnDestroy {
@@ -260,19 +467,40 @@ export class AdminDashboardComponent implements OnInit, AfterViewInit, OnDestroy
   @ViewChild('wardCanvas') wardCanvas?: ElementRef<HTMLCanvasElement>;
 
   private readonly analyticsService = inject(AnalyticsService);
+  private readonly auth = inject(AuthService);
+  private readonly issueService = inject(IssueService);
   private readonly masterData = inject(MasterDataService);
 
   analytics: AdminAnalytics | null = null;
   wards: Ward[] = [];
   categories: IssueCategory[] = [];
+  officers: OfficerSummary[] = [];
+  triageIssues: IssueSummary[] = [];
+
   loading = true;
   error = '';
   exporting = false;
   adminTab: 'wards' | 'categories' = 'wards';
   masterMsg = '';
+  triageMsg = '';
+
+  exportWardId: number | null = null;
+  exportCategoryId: number | null = null;
+  exportStatus = '';
 
   newWard = { wardNumber: '', name: '', zoneName: '' };
   newCat = { name: '', departmentName: '', slaHours: 24, iconClass: 'bi-exclamation-circle', colorHex: '#1d5d9b' };
+  editingCatId: number | null = null;
+  editingCatSla = 24;
+
+  assignIssue: IssueSummary | null = null;
+  assignOfficerId: number | null = null;
+  assignPriority = 'Medium';
+  assignNotes = '';
+
+  dupIssue: IssueSummary | null = null;
+  dupParentId: number | null = null;
+  dupNotes = '';
 
   private charts: Chart[] = [];
   private viewReady = false;
@@ -306,11 +534,61 @@ export class AdminDashboardComponent implements OnInit, AfterViewInit, OnDestroy
 
     this.masterData.getWards(true).subscribe({ next: (w) => (this.wards = w), error: () => {} });
     this.masterData.getCategories(true).subscribe({ next: (c) => (this.categories = c), error: () => {} });
+    this.auth.getOfficers().subscribe({ next: (o) => (this.officers = o), error: () => {} });
+    this.loadTriageQueue();
+  }
+
+  loadTriageQueue(): void {
+    this.issueService.getOfficerQueue(undefined, false, false).subscribe({
+      next: (list) => {
+        this.triageIssues = list.filter((i) => ['Submitted', 'Triaged', 'Reopened'].includes(i.status));
+      },
+      error: () => {}
+    });
+  }
+
+  openAssignModal(issue: IssueSummary): void {
+    this.assignIssue = issue;
+    this.assignOfficerId = issue.assignedOfficerId ?? null;
+    this.assignPriority = issue.priority;
+    this.assignNotes = '';
+  }
+
+  confirmAssign(): void {
+    if (!this.assignIssue || !this.assignOfficerId) return;
+    const code = this.assignIssue.ticketCode;
+    this.issueService.assignOfficer(this.assignIssue.id, this.assignOfficerId, this.assignPriority, this.assignNotes).subscribe({
+      next: () => {
+        this.triageMsg = `${code} triaged and assigned successfully.`;
+        this.assignIssue = null;
+        this.loadAll();
+      },
+      error: (err) => (this.error = err.error?.error ?? 'Assignment failed.')
+    });
+  }
+
+  openDuplicateModal(issue: IssueSummary): void {
+    this.dupIssue = issue;
+    this.dupParentId = null;
+    this.dupNotes = '';
+  }
+
+  confirmDuplicate(): void {
+    if (!this.dupIssue || !this.dupParentId) return;
+    const code = this.dupIssue.ticketCode;
+    this.issueService.linkDuplicate(this.dupIssue.id, this.dupParentId, this.dupNotes || undefined).subscribe({
+      next: () => {
+        this.triageMsg = `${code} marked as duplicate of #${this.dupParentId}.`;
+        this.dupIssue = null;
+        this.loadAll();
+      },
+      error: (err) => (this.error = err.error?.error ?? 'Failed to mark duplicate.')
+    });
   }
 
   exportCsv(): void {
     this.exporting = true;
-    this.analyticsService.exportCsv().subscribe({
+    this.analyticsService.exportCsv(this.exportWardId, this.exportCategoryId, this.exportStatus || undefined).subscribe({
       next: (blob) => {
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -355,6 +633,30 @@ export class AdminDashboardComponent implements OnInit, AfterViewInit, OnDestroy
         this.masterMsg = `Category '${cat.name}' created successfully.`;
       },
       error: (err) => (this.error = err.error?.error ?? 'Could not create category.')
+    });
+  }
+
+  startEditCategory(cat: IssueCategory): void {
+    this.editingCatId = cat.id;
+    this.editingCatSla = cat.slaHours;
+  }
+
+  saveCategorySla(cat: IssueCategory): void {
+    this.masterData.updateCategory(cat.id, {
+      name: cat.name,
+      departmentName: cat.departmentName,
+      description: cat.description ?? '',
+      slaHours: this.editingCatSla,
+      iconClass: cat.iconClass,
+      colorHex: cat.colorHex,
+      isActive: cat.isActive
+    }).subscribe({
+      next: (updated) => {
+        this.categories = this.categories.map((c) => (c.id === updated.id ? updated : c));
+        this.editingCatId = null;
+        this.masterMsg = `Updated SLA for '${updated.name}' to ${updated.slaHours}h.`;
+      },
+      error: (err) => (this.error = err.error?.error ?? 'Failed to update category SLA.')
     });
   }
 
